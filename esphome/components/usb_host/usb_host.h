@@ -284,6 +284,10 @@ class USBHost final : public Component {
 #endif
 
  protected:
+#ifdef USE_USB_HOST_LIB_TASK
+  static void lib_task_fn(void *arg);
+  TaskHandle_t lib_task_handle_{nullptr};
+#endif
   std::vector<USBClient *> clients_{};
 };
 

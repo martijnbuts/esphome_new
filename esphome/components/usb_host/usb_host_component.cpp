@@ -42,7 +42,28 @@ void USBHost::setup() {
     this->mark_failed();
     return;
   }
+#ifdef USE_USB_HOST_LIB_TASK
+  xTaskCreate(USBHost::lib_task_fn, "usb_lib", USB_TASK_STACK_SIZE, this, USB_TASK_PRIORITY, &this->lib_task_handle_);
+  if (this->lib_task_handle_ == nullptr) {
+    this->mark_failed(LOG_STR("USB library task not created"));
+    return;
+  }
+  this->disable_loop();
+#endif
 }
+
+#ifdef USE_USB_HOST_LIB_TASK
+// The library's processing (URB completions, hubs, enumeration) runs in usb_host_lib_handle_events(). With a
+// caller that blocks the main loop until a USB device answers (Bluedroid starting on a USB dongle), it cannot
+// wait for the main loop, so it gets a task of its own, as in the ESP-IDF USB host examples.
+void USBHost::lib_task_fn(void *arg) {
+  auto *host = static_cast<USBHost *>(arg);
+  while (true) {
+    uint32_t event_flags;
+    usb_host_lib_handle_events(portMAX_DELAY, &event_flags);
+  }
+}
+#endif
 
 #ifdef USE_USB_HOST_FULL_SPEED_ONLY
 void USBHost::dump_config() { ESP_LOGCONFIG(TAG, "USB Host:\n  Full speed only: YES"); }
