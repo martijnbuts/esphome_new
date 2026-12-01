@@ -41,7 +41,8 @@ void UBTest::setup() {
     snprintf(text, sizeof(text), "BAD RESET reason %d in phase %u, cycle %u", static_cast<int>(reason),
              this->state_.phase, this->state_.step);
     this->remember_(1, text);
-    if (this->state_.bad_resets >= 3) {
+    // Stop at the first one, so that its crash record is still there for the log client
+    if (this->state_.bad_resets >= 1) {
       this->state_.aborted = 1;
       this->state_.phase = PHASE_DONE;
     }
@@ -307,7 +308,7 @@ void UBTest::loop() {
     case Step::STEP_DONE:
       if (s.aborted && !this->powered_off_for_safety_) {
         this->powered_off_for_safety_ = true;
-        ESP_LOGW(TAG, "Test stopped after repeated bad resets; USB stays off");
+        ESP_LOGW(TAG, "Test stopped after a bad reset; USB stays off");
         this->power_(false);
       }
       if (this->last_summary_ != 0 && now - this->last_summary_ < 20000)
