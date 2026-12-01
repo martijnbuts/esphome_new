@@ -57,22 +57,6 @@ void __wrap__esp_error_check_failed(int rc, const char *file, int line, const ch
 }
 }
 
-// Temporary workaround for espressif/usb 1.6.1: handle_complete() puts ESP_ERROR_CHECK() around the request that
-// re-arms a hub's status endpoint, which fails with ESP_ERR_INVALID_STATE when the hub is just going away.
-// The hub driver has already marked the hub for release by then.
-extern "C" {
-int __real_ext_hub_request(void *port_hdl, void *data, void *user_arg);
-int __wrap_ext_hub_request(void *port_hdl, void *data, void *user_arg) {
-  const int ret = __real_ext_hub_request(port_hdl, data, user_arg);
-  // EXT_PORT_PARENT_REQ_PROC_COMPLETED
-  if (*static_cast<const int *>(data) == 2 && ret == ESP_ERR_INVALID_STATE) {
-    ESP_LOGW("idfworkaround", "Hub gone while its ports were handled");
-    return ESP_OK;
-  }
-  return ret;
-}
-}
-
 namespace esphome::ubtest {
 
 ESPHOME_LOG_TAG(TAG, "ubtest");
@@ -145,8 +129,6 @@ void UBTest::on_log_(uint8_t level, const char *tag, const char *message) {
     if (strstr(message, "not downloaded") != nullptr)
       s.ev_skipped++;
   }
-  if (strstr(message, "Hub gone while its ports") != nullptr)
-    s.ev_workaround++;
   if (strstr(message, "Releasing interface") != nullptr)
     s.ev_release_fail++;
   if (strstr(message, "Device close failed") != nullptr)
@@ -403,7 +385,6 @@ void UBTest::summary_() {
            s.ev_close_fail, s.ev_warn, s.ev_error);
   ESP_LOGI(TAG, "SUM free heap at ready: first %" PRIu32 ", last %" PRIu32 ", lowest %" PRIu32, s.heap_first,
            s.heap_last, s.heap_min);
-  ESP_LOGI(TAG, "SUM IDF workaround used %u times", s.ev_workaround);
   if (s.failure[0] != '\0')
     ESP_LOGI(TAG, "SUM failed check: %s", s.failure);
   for (const auto &m : s.messages) {

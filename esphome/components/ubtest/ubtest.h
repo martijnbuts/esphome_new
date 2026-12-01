@@ -58,7 +58,6 @@ struct State {
   uint32_t heap_min;
   Message messages[MESSAGES];
   char failure[160];
-  uint16_t ev_workaround;
 };
 
 class UBTest final : public Component {
