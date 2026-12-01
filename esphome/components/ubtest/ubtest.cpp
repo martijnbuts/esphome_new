@@ -41,6 +41,20 @@ void __wrap___assert_func(const char *file, int line, const char *func, const ch
   __real___assert_func(file, line, func, expr);
   abort();
 }
+
+// ESP_ERROR_CHECK() does not go through assert()
+void __real__esp_error_check_failed(int rc, const char *file, int line, const char *func, const char *expr);
+void __wrap__esp_error_check_failed(int rc, const char *file, int line, const char *func, const char *expr) {
+  AssertRecord &a = assert_record;
+  const char *slash = file == nullptr ? nullptr : strrchr(file, '/');
+  a.line = line;
+  snprintf(a.file, sizeof(a.file), "%s", slash != nullptr ? slash + 1 : (file != nullptr ? file : "?"));
+  snprintf(a.func, sizeof(a.func), "%s", func != nullptr ? func : "?");
+  snprintf(a.expr, sizeof(a.expr), "rc 0x%x %s", rc, expr != nullptr ? expr : "?");
+  a.magic = ASSERT_MAGIC;
+  __real__esp_error_check_failed(rc, file, line, func, expr);
+  abort();
+}
 }
 
 namespace esphome::ubtest {
@@ -79,9 +93,9 @@ void UBTest::setup() {
     AssertRecord &a = assert_record;
     a.magic = 0;
     a.file[sizeof(a.file) - 1] = a.func[sizeof(a.func) - 1] = a.expr[sizeof(a.expr) - 1] = '\0';
-    char text[sizeof(Message::text)];
-    snprintf(text, sizeof(text), "ASSERT %.20s:%d %.24s: %.52s", a.file, a.line, a.func, a.expr);
-    this->remember_(1, text);
+    // In its own field, the message list can be full by now
+    snprintf(this->state_.failure, sizeof(this->state_.failure), "%.20s:%d %.24s: %.90s", a.file, a.line, a.func,
+             a.expr);
   }
   this->save_();
   logger::global_logger->add_log_callback(
@@ -371,6 +385,8 @@ void UBTest::summary_() {
            s.ev_close_fail, s.ev_warn, s.ev_error);
   ESP_LOGI(TAG, "SUM free heap at ready: first %" PRIu32 ", last %" PRIu32 ", lowest %" PRIu32, s.heap_first,
            s.heap_last, s.heap_min);
+  if (s.failure[0] != '\0')
+    ESP_LOGI(TAG, "SUM failed check: %s", s.failure);
   for (const auto &m : s.messages) {
     if (m.count != 0)
       ESP_LOGI(TAG, "MSG x%u level %u phase %u: %s", m.count, m.level, m.phase, m.text);
