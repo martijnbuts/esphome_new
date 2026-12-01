@@ -45,7 +45,12 @@ void USBHost::setup() {
 }
 
 #ifdef USE_USB_HOST_FULL_SPEED_ONLY
-void USBHost::dump_config() { ESP_LOGCONFIG(TAG, "USB Host:\n  Full speed only: YES"); }
+void USBHost::dump_config() {
+  // Read back from the controller, which shows whether the wrap took effect. Without
+  // usb_host_install() the controller is not powered and must not be touched.
+  const bool active = !this->is_failed() && USB_DWC_LL_GET_HW(0)->hcfg_reg.fslssupp != 0;
+  ESP_LOGCONFIG(TAG, "USB Host:\n  Full speed only: %s", YESNO(active));
+}
 #endif
 
 void USBHost::loop() {
