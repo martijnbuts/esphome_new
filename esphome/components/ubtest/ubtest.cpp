@@ -9,6 +9,7 @@
 #include "esphome/core/log.h"
 
 #include <esp_attr.h>
+#include <esp_memory_utils.h>
 #include <esp_system.h>
 
 #include <algorithm>
@@ -25,8 +26,29 @@ struct AssertRecord {
   char file[32];
   char func[32];
   char expr[96];
+  uint32_t frames[16];
 };
 static __NOINIT_ATTR AssertRecord assert_record;
+
+// Call chain of a failed check, from the frame pointers (CONFIG_ESP_SYSTEM_USE_FRAME_POINTER).
+// Stored as return address - 2, so that the address resolves to the line of the call.
+static void __attribute__((noinline)) store_frames(AssertRecord &a) {
+  memset(a.frames, 0, sizeof(a.frames));
+  auto fp = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+  for (auto &frame : a.frames) {
+    if ((fp & 3) != 0 || !esp_ptr_in_dram(reinterpret_cast<const void *>(fp - 8)))
+      break;
+    const auto *slot = reinterpret_cast<const uintptr_t *>(fp);
+    const uintptr_t ra = slot[-1];
+    const uintptr_t previous = slot[-2];
+    if (!esp_ptr_executable(reinterpret_cast<const void *>(ra)))
+      break;
+    frame = ra - 2;
+    if (previous <= fp)
+      break;
+    fp = previous;
+  }
+}
 
 extern "C" {
 void __real___assert_func(const char *file, int line, const char *func, const char *expr);
@@ -37,6 +59,7 @@ void __wrap___assert_func(const char *file, int line, const char *func, const ch
   snprintf(a.file, sizeof(a.file), "%s", slash != nullptr ? slash + 1 : (file != nullptr ? file : "?"));
   snprintf(a.func, sizeof(a.func), "%s", func != nullptr ? func : "?");
   snprintf(a.expr, sizeof(a.expr), "%s", expr != nullptr ? expr : "?");
+  store_frames(a);
   a.magic = ASSERT_MAGIC;
   __real___assert_func(file, line, func, expr);
   abort();
@@ -51,6 +74,7 @@ void __wrap__esp_error_check_failed(int rc, const char *file, int line, const ch
   snprintf(a.file, sizeof(a.file), "%s", slash != nullptr ? slash + 1 : (file != nullptr ? file : "?"));
   snprintf(a.func, sizeof(a.func), "%s", func != nullptr ? func : "?");
   snprintf(a.expr, sizeof(a.expr), "rc 0x%x %s", rc, expr != nullptr ? expr : "?");
+  store_frames(a);
   a.magic = ASSERT_MAGIC;
   __real__esp_error_check_failed(rc, file, line, func, expr);
   abort();
@@ -96,6 +120,7 @@ void UBTest::setup() {
     // In its own field, the message list can be full by now
     snprintf(this->state_.failure, sizeof(this->state_.failure), "%.20s:%d %.24s: %.90s", a.file, a.line, a.func,
              a.expr);
+    memcpy(this->state_.frames, a.frames, sizeof(this->state_.frames));
   }
   this->save_();
   logger::global_logger->add_log_callback(
@@ -387,6 +412,10 @@ void UBTest::summary_() {
            s.heap_last, s.heap_min);
   if (s.failure[0] != '\0')
     ESP_LOGI(TAG, "SUM failed check: %s", s.failure);
+  for (size_t i = 0; i < sizeof(s.frames) / sizeof(s.frames[0]); i++) {
+    if (s.frames[i] != 0)
+      ESP_LOGI(TAG, "SUM BT%u: 0x%08" PRIX32, static_cast<unsigned>(i), s.frames[i]);
+  }
   for (const auto &m : s.messages) {
     if (m.count != 0)
       ESP_LOGI(TAG, "MSG x%u level %u phase %u: %s", m.count, m.level, m.phase, m.text);
