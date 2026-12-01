@@ -108,13 +108,13 @@ void USBBluetooth::on_connected() {
     return;
   }
   ESP_LOGI(TAG, "Bluetooth controller on interface %u", this->intf_);
+  this->test_hold_.store((++this->test_connects_ % 2) == 1 ? 1 : 0);  // TEST ONLY
   this->assembler_.reset();
   this->complete_ready_.store(false, std::memory_order_release);
   this->events_stopped_.store(false, std::memory_order_release);
   // A host may send one command before the controller has said how many it takes
   this->command_allowed_.store(true, std::memory_order_release);
   this->command_queued_ = false;
-  this->test_hold_.store((++this->test_connects_ % 2) == 1 ? 1 : 0);  // TEST ONLY
   if (!this->read_event_(generation)) {
     this->finish_probe_(false);
     return;
