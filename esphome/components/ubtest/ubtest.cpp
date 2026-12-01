@@ -306,11 +306,6 @@ void UBTest::loop() {
     }
 
     case Step::STEP_DONE:
-      if (s.aborted && !this->powered_off_for_safety_) {
-        this->powered_off_for_safety_ = true;
-        ESP_LOGW(TAG, "Test stopped after a bad reset; USB stays off");
-        this->power_(false);
-      }
       if (this->last_summary_ != 0 && now - this->last_summary_ < 20000)
         return;
       this->last_summary_ = now;
