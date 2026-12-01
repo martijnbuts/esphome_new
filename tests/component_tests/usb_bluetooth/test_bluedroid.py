@@ -107,12 +107,12 @@ def test_bluedroid_rejects(
     assert message in capsys.readouterr().out
 
 
-def test_without_bluedroid_three_transfer_requests_are_enough(
+def test_without_bluedroid_four_transfer_requests_are_enough(
     tmp_path: Path,
 ) -> None:
     CORE.config_path = _write(
         tmp_path,
-        "usb_host:\n  max_packet_size: 512\n  max_transfer_requests: 3\n\n"
+        "usb_host:\n  max_packet_size: 512\n  max_transfer_requests: 4\n\n"
         "usb_bluetooth:\n  - id: bt\n\n",
     )
     assert read_config({}) is not None

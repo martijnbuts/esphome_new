@@ -48,8 +48,9 @@ CONF_FIRMWARE_CONFIG = "firmware_config"
 # A Realtek download fragment is an HCI command of 3 + 1 + 252 bytes, sent as one control
 # transfer behind the 8 byte setup packet: more than the 256 byte transfer buffers hold.
 FIRMWARE_MIN_PACKET_SIZE = 512
-# The event read stays queued all the time, next to the command being sent and a spare one
-MIN_TRANSFER_REQUESTS = 3
+# The event read stays queued all the time, and is queued again from its own callback before
+# that one's slot is free; the next command can be sent before the last one's slot is free.
+MIN_TRANSFER_REQUESTS = 4
 # With Bluedroid an ACL read is queued too, and three slots are kept free for Bluedroid's sends
 # (RESERVED_SLOTS in usb_bluetooth.cpp), with room for ACL data in flight
 MIN_TRANSFER_REQUESTS_BLUEDROID = 8
@@ -91,7 +92,7 @@ def _read_firmware(config: ConfigType) -> tuple[dict[int, bytes], int]:
     cfg = (
         config[CONF_FIRMWARE_CONFIG].read_bytes()
         if CONF_FIRMWARE_CONFIG in config
-        else b""
+        else None
     )
     return realtek.images(fw, cfg)
 
