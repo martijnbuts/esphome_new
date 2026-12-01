@@ -45,3 +45,4 @@ async def to_code(config: ConfigType) -> None:
         )
     )
     logger.request_log_listener()
+    cg.add_build_flag("-Wl,--wrap=__assert_func")
