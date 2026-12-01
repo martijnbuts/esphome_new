@@ -98,6 +98,9 @@ class USBBluetooth final : public usb_host::USBClient {
   uint8_t intf_{0xFF};
   uint8_t evt_ep_{0};
   ProbeStep step_{ProbeStep::PROBE_STEP_IDLE};
+  // TEST ONLY: on every odd connect, take the command credit away once (per opcode listed in the .cpp)
+  std::atomic<uint8_t> test_hold_{0};
+  uint32_t test_connects_{0};
   // command_ waits until the controller takes a command; main loop only
   bool command_queued_{false};
   // disconnect() is waiting for the transfers to finish
