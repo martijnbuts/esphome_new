@@ -358,6 +358,8 @@ void UBTest::loop() {
       } else {
         ESP_LOGI(TAG, "The download had finished before the cut at %" PRIu32 " ms", elapsed);
       }
+      // So that the counters after a crash show whether this cut was reached
+      this->save_();
       this->power_(false);
       this->go_(Step::STEP_CUT_OFF, 2000);
       return;
