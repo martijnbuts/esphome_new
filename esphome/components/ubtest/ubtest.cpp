@@ -8,12 +8,40 @@
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
+#include <esp_attr.h>
 #include <esp_system.h>
 
 #include <algorithm>
 #include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+
+// The crash record only holds addresses, so keep the text of a failed assert() across the reset
+static constexpr uint32_t ASSERT_MAGIC = 0x55424153;
+struct AssertRecord {
+  uint32_t magic;
+  int line;
+  char file[32];
+  char func[32];
+  char expr[96];
+};
+static __NOINIT_ATTR AssertRecord assert_record;
+
+extern "C" {
+void __real___assert_func(const char *file, int line, const char *func, const char *expr);
+void __wrap___assert_func(const char *file, int line, const char *func, const char *expr) {
+  AssertRecord &a = assert_record;
+  const char *slash = file == nullptr ? nullptr : strrchr(file, '/');
+  a.line = line;
+  snprintf(a.file, sizeof(a.file), "%s", slash != nullptr ? slash + 1 : (file != nullptr ? file : "?"));
+  snprintf(a.func, sizeof(a.func), "%s", func != nullptr ? func : "?");
+  snprintf(a.expr, sizeof(a.expr), "%s", expr != nullptr ? expr : "?");
+  a.magic = ASSERT_MAGIC;
+  __real___assert_func(file, line, func, expr);
+  abort();
+}
+}
 
 namespace esphome::ubtest {
 
@@ -46,6 +74,14 @@ void UBTest::setup() {
       this->state_.aborted = 1;
       this->state_.phase = PHASE_DONE;
     }
+  }
+  if (assert_record.magic == ASSERT_MAGIC) {
+    AssertRecord &a = assert_record;
+    a.magic = 0;
+    a.file[sizeof(a.file) - 1] = a.func[sizeof(a.func) - 1] = a.expr[sizeof(a.expr) - 1] = '\0';
+    char text[sizeof(Message::text)];
+    snprintf(text, sizeof(text), "ASSERT %.20s:%d %.24s: %.52s", a.file, a.line, a.func, a.expr);
+    this->remember_(1, text);
   }
   this->save_();
   logger::global_logger->add_log_callback(
