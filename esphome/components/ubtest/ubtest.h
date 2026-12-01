@@ -114,7 +114,6 @@ class UBTest final : public Component {
   uint16_t download_before_{0};
   uint16_t loaded_before_{0};
   uint8_t summaries_{0};
-  bool powered_off_for_safety_{false};
   Step step_{Step::STEP_SETTLE};
 };
 
