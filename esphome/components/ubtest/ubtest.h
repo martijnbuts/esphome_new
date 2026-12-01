@@ -57,6 +57,7 @@ struct State {
   uint32_t heap_last;
   uint32_t heap_min;
   Message messages[MESSAGES];
+  char failure[160];
 };
 
 class UBTest final : public Component {
