@@ -110,6 +110,7 @@ void USBBluetooth::on_connected() {
     return;
   }
   ESP_LOGI(TAG, "Bluetooth controller on interface %u", this->intf_);
+  this->test_hold_.store((++this->test_connects_ % 2) == 1 ? 3 : 0);  // TEST ONLY
   this->assembler_.reset();
   this->complete_ready_.store(false, std::memory_order_release);
   this->events_stopped_.store(false, std::memory_order_release);
@@ -202,6 +203,16 @@ bool USBBluetooth::read_event_(uint32_t generation) {
             // Stored before the answer is handed over, so the main loop sees it with the answer
             uint8_t credits;
             if (parse_command_credits(this->assembler_.data(), this->assembler_.size(), credits)) {
+              // TEST ONLY: pretend the answer to Reset allows no further command
+              if ((this->test_hold_.load() & 1) != 0 && this->pending_opcode_.load() == OP_RESET) {
+                credits = 0;
+                this->test_hold_.fetch_and(static_cast<uint8_t>(~1));
+              }
+              // TEST ONLY: also one firmware download fragment
+              if ((this->test_hold_.load() & 2) != 0 && this->pending_opcode_.load() == 0xFC20) {
+                credits = 0;
+                this->test_hold_.fetch_and(static_cast<uint8_t>(~2));
+              }
               this->command_allowed_.store(credits != 0, std::memory_order_release);
               if (credits != 0)
                 this->enable_loop_soon_any_context();
@@ -282,6 +293,12 @@ void USBBluetooth::submit_command_() {
   this->command_queued_ = !this->command_allowed_.load(std::memory_order_acquire);
   if (this->command_queued_) {
     // loop() submits it when an event allows a command again
+    // TEST ONLY: give the credit back after 500 ms, as an event from the controller would
+    ESP_LOGW(TAG, "TEST: command 0x%04X held, no credit", opcode);
+    this->set_timeout(1u, 500, [this]() {
+      this->command_allowed_.store(true, std::memory_order_release);
+      this->enable_loop_soon_any_context();
+    });
     this->set_timeout(COMMAND_TIMEOUT_ID, COMMAND_TIMEOUT_MS, [this]() {
       ESP_LOGE(TAG, "Controller does not take HCI command 0x%04X", encode_uint16(this->command_[1], this->command_[0]));
       this->finish_probe_(false);
@@ -360,6 +377,7 @@ void USBBluetooth::loop() {
   }
   if (this->command_queued_ && this->command_allowed_.load(std::memory_order_acquire)) {
     work = true;
+    ESP_LOGW(TAG, "TEST: held command sent");  // TEST ONLY
     this->submit_command_();
   }
   if (!work)
