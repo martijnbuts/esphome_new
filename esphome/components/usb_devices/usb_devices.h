@@ -26,16 +26,19 @@ static constexpr size_t USB_DEVICES_MAX_DEVICES = 16;
 static constexpr size_t USB_DEVICES_NAME_SIZE = 64;
 
 struct USBDeviceEntry {
-  // Kept open, without claiming an interface, so the library reports DEV_GONE when the device disappears. Null for
-  // a hub: the library never reports a hub's arrival or removal to clients, so hubs are found by rescans and their
-  // handle is closed at once, or the library could not free a hub that has gone.
+  // Kept open, without claiming an interface, so the library reports DEV_GONE when the device disappears. A hub is
+  // closed at once: the library never reports a hub's arrival or removal to clients, so hubs are found by rescans,
+  // and a hub held open could not be freed once it has gone. For a hub the value is only kept to match the parent of
+  // the devices behind it, and is never passed to the library again.
   usb_device_handle_t handle;
+  usb_device_handle_t parent;  // hub the device is connected to, null on the root port; only compared, never used
   uint16_t vid;
   uint16_t pid;
   uint16_t class_bits;  // one bit per entry of the class label table
   uint8_t address;
   uint8_t speed;        // usb_speed_t
   uint8_t other_class;  // first interface class without a label, 0 when there is none
+  uint8_t port;         // port number on the parent hub
   char name[USB_DEVICES_NAME_SIZE];
 
   bool is_hub() const;
@@ -66,7 +69,8 @@ class USBDevices final : public PollingComponent {
   void remove_at_(uint8_t index);
   void insert_sorted_(const USBDeviceEntry &entry);
   int find_address_(uint8_t address) const;
-  int find_handle_(usb_device_handle_t handle) const;
+  int find_handle_(usb_device_handle_t handle, bool hub) const;
+  void format_entry_(const USBDeviceEntry &entry, char *line, size_t size) const;
   void publish_();
 
   usb_host_client_handle_t client_{nullptr};

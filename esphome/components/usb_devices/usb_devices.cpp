@@ -24,6 +24,7 @@ static constexpr int EVENT_QUEUE_SIZE = 2 * USB_DEVICES_MAX_DEVICES;
 static constexpr size_t USB_MAX_ADDRESSES = 127;
 static constexpr uint32_t RESCAN_TIMEOUT_ID = 0;
 static constexpr uint32_t RESCAN_DELAY_MS = 1000;
+static constexpr uint8_t USB_MAX_HUB_TIERS = 7;  // USB 2.0 allows 5 hubs between the root port and a device
 // HID interface with the boot subclass: protocol 1 is a keyboard, 2 a mouse
 static constexpr uint8_t HID_SUBCLASS_BOOT = 0x01;
 static constexpr uint8_t HID_PROTOCOL_KEYBOARD = 0x01;
@@ -153,25 +154,6 @@ static const char *speed_label(uint8_t speed) {
   }
 }
 
-// "TP-Link UB500 Adapter - Bluetooth / Wireless - Full-Speed - 2357:0604"
-static void format_entry(const USBDeviceEntry &entry, char *line, size_t size) {
-  char classes[CLASSES_SIZE];
-  size_t pos = 0;
-  classes[0] = '\0';
-  for (uint8_t bit = 0; bit < CLASS_BIT_COUNT; bit++) {
-    if ((entry.class_bits & (1u << bit)) == 0)
-      continue;
-    int n = snprintf(classes + pos, sizeof(classes) - pos, "%s%s", pos == 0 ? "" : " + ", CLASS_LABELS[bit]);
-    pos = std::min(pos + static_cast<size_t>(std::max(n, 0)), sizeof(classes) - 1);
-  }
-  if (entry.other_class != 0) {
-    snprintf(classes + pos, sizeof(classes) - pos, "%sClass 0x%02X", pos == 0 ? "" : " + ", entry.other_class);
-  } else if (pos == 0) {
-    snprintf(classes, sizeof(classes), "Unknown");
-  }
-  snprintf(line, size, "%s - %s - %s - %04X:%04X", entry.name, classes, speed_label(entry.speed), entry.vid, entry.pid);
-}
-
 void USBDevices::setup() {
   usb_host_client_config_t config{};
   config.is_synchronous = false;
@@ -233,7 +215,7 @@ void USBDevices::loop() {
 
   // Gone first: a new device can get the address of a device that has just disappeared
   for (auto *handle : this->pending_gone_) {
-    const int index = this->find_handle_(handle);
+    const int index = this->find_handle_(handle, false);
     if (index >= 0)
       this->remove_at_(static_cast<uint8_t>(index));
   }
@@ -241,7 +223,7 @@ void USBDevices::loop() {
   for (auto address : this->pending_new_) {
     // The library never reports a hub, so a hub entry with this address belongs to a hub that has gone
     const int index = this->find_address_(address);
-    if (index >= 0 && this->devices_[index].handle == nullptr)
+    if (index >= 0 && this->devices_[index].is_hub())
       this->remove_at_(static_cast<uint8_t>(index));
     this->add_device_(address);
   }
@@ -288,12 +270,59 @@ int USBDevices::find_address_(uint8_t address) const {
   return -1;
 }
 
-int USBDevices::find_handle_(usb_device_handle_t handle) const {
+int USBDevices::find_handle_(usb_device_handle_t handle, bool hub) const {
+  // Hubs and devices are looked up apart: the handle of a hub that has gone may be reused before a rescan drops it
   for (uint8_t i = 0; i < this->device_count_; i++) {
-    if (this->devices_[i].handle == handle)
+    if (this->devices_[i].handle == handle && this->devices_[i].is_hub() == hub)
       return i;
   }
   return -1;
+}
+
+// "TP-Link UB500 Adapter - Bluetooth / Wireless - Full-Speed - 2357:0604 - port 1.3"
+void USBDevices::format_entry_(const USBDeviceEntry &entry, char *line, size_t size) const {
+  char classes[CLASSES_SIZE];
+  size_t pos = 0;
+  classes[0] = '\0';
+  for (uint8_t bit = 0; bit < CLASS_BIT_COUNT; bit++) {
+    if ((entry.class_bits & (1u << bit)) == 0)
+      continue;
+    int n = snprintf(classes + pos, sizeof(classes) - pos, "%s%s", pos == 0 ? "" : " + ", CLASS_LABELS[bit]);
+    pos = std::min(pos + static_cast<size_t>(std::max(n, 0)), sizeof(classes) - 1);
+  }
+  if (entry.other_class != 0) {
+    snprintf(classes + pos, sizeof(classes) - pos, "%sClass 0x%02X", pos == 0 ? "" : " + ", entry.other_class);
+  } else if (pos == 0) {
+    snprintf(classes, sizeof(classes), "Unknown");
+  }
+
+  // Port numbers from the device up to the root port; the walk compares handles only, so a hub that has gone is
+  // never touched
+  uint8_t ports[USB_MAX_HUB_TIERS];
+  uint8_t depth = 0;
+  bool unknown = false;
+  const USBDeviceEntry *cur = &entry;
+  while (cur->parent != nullptr && depth < USB_MAX_HUB_TIERS) {
+    ports[depth++] = cur->port;
+    int parent = this->find_handle_(cur->parent, true);
+    if (parent < 0) {
+      unknown = true;
+      break;
+    }
+    cur = &this->devices_[parent];
+  }
+  char path[4 * USB_MAX_HUB_TIERS + 12];  // " - port ?." and up to "255." per tier
+  size_t path_pos = 0;
+  path[0] = '\0';
+  if (depth > 0) {
+    path_pos = static_cast<size_t>(snprintf(path, sizeof(path), " - port %s", unknown ? "?." : ""));
+    for (uint8_t i = depth; i-- > 0;) {
+      int n = snprintf(path + path_pos, sizeof(path) - path_pos, "%u%s", ports[i], i == 0 ? "" : ".");
+      path_pos = std::min(path_pos + static_cast<size_t>(std::max(n, 0)), sizeof(path) - 1);
+    }
+  }
+  snprintf(line, size, "%s - %s - %s - %04X:%04X%s", entry.name, classes, speed_label(entry.speed), entry.vid,
+           entry.pid, path);
 }
 
 void USBDevices::add_device_(uint8_t address) {
@@ -333,12 +362,12 @@ void USBDevices::add_device_(uint8_t address) {
   entry.pid = dev->idProduct;
   entry.address = address;
   entry.speed = static_cast<uint8_t>(info.speed);
+  entry.parent = info.parent.dev_hdl;
+  entry.port = info.parent.port_num;
   read_classes(entry, dev, cfg);
   read_name(entry, info);
-  if (entry.is_hub()) {
+  if (entry.is_hub())
     usb_host_device_close(this->client_, handle);
-    entry.handle = nullptr;
-  }
 
   ESP_LOGD(TAG, "Device at address %u connected: %04X:%04X", address, entry.vid, entry.pid);
   this->insert_sorted_(entry);
@@ -363,7 +392,7 @@ void USBDevices::insert_sorted_(const USBDeviceEntry &entry) {
 void USBDevices::remove_at_(uint8_t index) {
   ESP_LOGD(TAG, "Device at address %u disconnected", this->devices_[index].address);
   // The library frees a device that has gone only once every client has closed it
-  if (this->devices_[index].handle != nullptr)
+  if (!this->devices_[index].is_hub())
     usb_host_device_close(this->client_, this->devices_[index].handle);
   for (uint8_t j = index + 1; j < this->device_count_; j++)
     this->devices_[j - 1] = this->devices_[j];
@@ -377,14 +406,14 @@ void USBDevices::publish_() {
 
   ESP_LOGI(TAG, "%u USB device(s)", this->device_count_);
   for (uint8_t i = 0; i < this->device_count_; i++) {
-    format_entry(this->devices_[i], line, sizeof(line));
+    this->format_entry_(this->devices_[i], line, sizeof(line));
     ESP_LOGI(TAG, "  %s", line);
   }
 
 #ifdef USE_TEXT_SENSOR
   for (size_t i = 0; i < this->device_text_sensors_.size(); i++) {
     if (i < this->device_count_) {
-      format_entry(this->devices_[i], line, sizeof(line));
+      this->format_entry_(this->devices_[i], line, sizeof(line));
     } else {
       snprintf(line, sizeof(line), "-");
     }
