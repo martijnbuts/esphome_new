@@ -347,6 +347,7 @@ struct port_obj {
 // Each peripheral is a root port
 static bool s_port_inited[HCD_NUM_PORTS] = {0};
 static port_t *s_dbg_port = NULL;  // TEST ONLY
+static volatile uint32_t s_dbg_cnt[8];  // TEST ONLY: periodic split events
 
 // ------------------------------------------------- Forward Declare ---------------------------------------------------
 
@@ -1611,6 +1612,11 @@ static usb_dwc_hal_chan_event_t bd_decode_intr(pipe_t *pipe)
     }
 
     if (hcint & (USB_DWC_LL_INTR_CHAN_XACTERR | USB_DWC_LL_INTR_CHAN_DATATGLERR | USB_DWC_LL_INTR_CHAN_FRMOVRUN)) {
+        if (split && periodic) {   // TEST ONLY
+            if (hcint & USB_DWC_LL_INTR_CHAN_XACTERR) s_dbg_cnt[bd->csplit ? 1 : 0]++;
+            if (hcint & USB_DWC_LL_INTR_CHAN_DATATGLERR) s_dbg_cnt[2]++;
+            if (hcint & USB_DWC_LL_INTR_CHAN_FRMOVRUN) s_dbg_cnt[bd->csplit ? 4 : 3]++;
+        }
         if ((hcint & USB_DWC_LL_INTR_CHAN_XACTERR) && ++bd->errors >= BD_MAX_ERRORS) {
             return bd_error(pipe, USB_DWC_HAL_CHAN_ERROR_XCS_XACT);
         }
@@ -1644,6 +1650,7 @@ static usb_dwc_hal_chan_event_t bd_decode_intr(pipe_t *pipe)
                 bd->nyets++;
             }
             if (periodic && bd->nyets > BD_MAX_CSPLIT_NYETS) {
+                s_dbg_cnt[5]++;  // TEST ONLY
                 bd->csplit = 0;
                 bd->nyets = 0;
                 return bd_go_on(pipe, false);
@@ -1667,6 +1674,7 @@ static usb_dwc_hal_chan_event_t bd_decode_intr(pipe_t *pipe)
             return bd_go_on(pipe, false);
         }
         if (hcint & (USB_DWC_LL_INTR_CHAN_XFERCOMPL | USB_DWC_LL_INTR_CHAN_ACK)) {
+            if (periodic && is_in) s_dbg_cnt[6]++;  // TEST ONLY: periodic IN split completions
             bd->csplit = 0;
             bd->nyets = 0;
             bd->errors = 0;
@@ -1679,6 +1687,7 @@ static usb_dwc_hal_chan_event_t bd_decode_intr(pipe_t *pipe)
             }
             return bd_qtd_done(pipe, short_in);
         }
+        if (periodic) s_dbg_cnt[7]++;  // TEST ONLY
         bd->csplit = 0;
         return bd_go_on(pipe, false);
     }
@@ -4339,6 +4348,8 @@ void hcd_bdma_debug_dump(void)
     uint32_t ena = port->flags.conn_dev_ena;
     int ntt = port->tt_clears_num;
     HCD_EXIT_CRITICAL();
+    ESP_LOGE("HCDDBG", "psplit: ss_xact %"PRIu32" cs_xact %"PRIu32" tgl %"PRIu32" ss_frmovr %"PRIu32" cs_frmovr %"PRIu32" nyet_giveup %"PRIu32" in_cplt %"PRIu32" other %"PRIu32,
+             s_dbg_cnt[0], s_dbg_cnt[1], s_dbg_cnt[2], s_dbg_cnt[3], s_dbg_cnt[4], s_dbg_cnt[5], s_dbg_cnt[6], s_dbg_cnt[7]);
     ESP_LOGE("HCDDBG", "wait 0x%04"PRIx32" sof %"PRIu32" ena %"PRIu32" frnum %"PRIu32" ttclears %d bdma %d", wait, sof_on, ena, fr, ntt, port->bdma);
     pipe_t *pipe;
     for (int l = 0; l < 2; l++) {
