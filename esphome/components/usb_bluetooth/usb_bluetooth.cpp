@@ -928,8 +928,7 @@ static void a2dp_event(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param) {
     return;
   if (event == ESP_A2D_PROF_STATE_EVT) {
     if (param->a2d_prof_stat.init_state == ESP_A2D_DEINIT_SUCCESS) {
-      g_a2dp->a2dp_deinit_done_.store(true, std::memory_order_release);
-      g_a2dp->enable_loop_soon_any_context();
+      g_a2dp->a2dp_deinit_done_event_();
     }
   } else if (event == ESP_A2D_CONNECTION_STATE_EVT) {
     g_a2dp->a2dp_connection_(param->conn_stat.state, param->conn_stat.remote_bda);
