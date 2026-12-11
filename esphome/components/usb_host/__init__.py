@@ -321,7 +321,14 @@ async def register_usb_client(config: ConfigType) -> MockObj:
 async def to_code(config: ConfigType) -> None:
     # IDF 6.0 moved USB host to an external component
     if idf_version() >= cv.Version(6, 0, 0):
-        add_idf_component(name="espressif/usb", ref="1.6.1")
+        # TEST ONLY: 1.6.1 with split transactions from PyDevices/omnipython-builds (patches/usb 0001 and 0003,
+        # MIT, Brad Barnett) and espressif/esp-usb#688
+        add_idf_component(
+            name="espressif/usb",
+            repo="https://github.com/martijnbuts/esphome_new.git",
+            ref="9fae7977c8908e562a0d252ecb028596ea44d10b",
+            path="host/usb",
+        )
     set_idf_sdkconfig_default("CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE", 1024)
     if config.get(CONF_ENABLE_HUBS):
         add_idf_sdkconfig_option("CONFIG_USB_HOST_HUBS_SUPPORTED", True)
