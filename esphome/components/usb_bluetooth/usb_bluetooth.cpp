@@ -519,10 +519,17 @@ void USBBluetooth::send_command_(uint16_t opcode, const uint8_t *params, size_t 
   this->command_[2] = static_cast<uint8_t>(len);
   this->command_.insert(this->command_.end(), params, params + len);
   this->pending_opcode_.store(opcode, std::memory_order_release);
+  {  // TEST ONLY: transfer slots in use when a command is sent
+    const unsigned busy = __builtin_popcount(this->get_trq_in_use());
+    if (busy >= 3)
+      ESP_LOGW(TAG, "TEST: %u slots busy (mask 0x%04X) before command 0x%04X", busy,
+               static_cast<unsigned>(this->get_trq_in_use()), opcode);
+  }
   // A device-recipient class request: wIndex is 0 (Bluetooth Core, USB transport)
   const bool sent = this->control_transfer(
       HCI_COMMAND_REQUEST_TYPE, 0, 0, 0,
       [opcode](const usb_host::TransferStatus &status) {
+        ESP_LOGV(TAG, "TEST: command 0x%04X control done, status %u", opcode, status.error_code);
         if (!status.success) {
           ESP_LOGW(TAG, "HCI command 0x%04X not taken (status %u)", opcode, status.error_code);
         }
