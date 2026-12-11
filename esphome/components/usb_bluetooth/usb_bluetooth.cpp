@@ -35,6 +35,7 @@ namespace esphome::usb_bluetooth {
 ESPHOME_LOG_TAG(TAG, "usb_bluetooth");
 
 static constexpr uint32_t COMMAND_TIMEOUT_ID = 0;
+static constexpr uint16_t OP_DISCONNECT = 0x0406;
 static constexpr uint32_t COMMAND_TIMEOUT_MS = 3000;
 #ifdef USE_USB_BLUETOOTH_A2DP
 // Waits for the A2DP deinitialisation before Bluedroid is taken down (id 1 is A2DP_POLL_ID)
@@ -108,8 +109,15 @@ void USBBluetooth::hci_send(const uint8_t *h4, uint16_t len) {
   if (!this->is_ready()) {
     // The dongle is gone. Bluedroid still sends commands while esp32_ble takes it down and waits for
     // their answers, so they are answered here and it can finish
-    if (h4[0] == H4_COMMAND && len >= 3)
-      this->answer_without_controller_(encode_uint16(h4[2], h4[1]));
+    if (h4[0] != H4_COMMAND || len < 3)
+      return;
+    const uint16_t opcode = encode_uint16(h4[2], h4[1]);
+    if (opcode == OP_DISCONNECT && len >= 6) {
+      // The link went with the dongle. Report it closed, or Bluedroid keeps the link and A2DP never deinitialises.
+      this->answer_disconnect_(encode_uint16(h4[5], h4[4]));
+    } else {
+      this->answer_without_controller_(opcode);
+    }
     return;
   }
   bool sent = false;
@@ -159,6 +167,22 @@ static constexpr uint16_t STATUS_OPCODES[] = {
     0x0804,  // Exit Sniff Mode
     0x080B,  // Switch Role
 };
+
+// Bluedroid's HCI task. Command Status success, then the link reported closed
+void USBBluetooth::answer_disconnect_(uint16_t handle) {
+  static constexpr uint8_t HCI_EVENT_DISCONNECTION_COMPLETE = 0x05;
+  static constexpr uint8_t REASON_LOCAL_HOST = 0x16;  // connection terminated by local host
+  uint8_t status[] = {H4_EVENT, 0x0F, 4, 0, 1, OP_DISCONNECT & 0xFF, OP_DISCONNECT >> 8};
+  this->to_host_(status, sizeof(status));
+  uint8_t complete[] = {H4_EVENT,
+                        HCI_EVENT_DISCONNECTION_COMPLETE,
+                        4,
+                        0,
+                        static_cast<uint8_t>(handle & 0xFF),
+                        static_cast<uint8_t>(handle >> 8),
+                        REASON_LOCAL_HOST};
+  this->to_host_(complete, sizeof(complete));
+}
 
 // Bluedroid's HCI task. A Command Complete with status success, or a Command Status with Command Disallowed for
 // commands that would otherwise start something on the air, so no completion event is waited for.
