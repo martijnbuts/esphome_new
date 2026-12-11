@@ -261,6 +261,7 @@ class USBBluetooth final : public usb_host::USBClient {
   std::atomic<uint8_t> a2dp_failures_{0};
   // Classic Bluetooth set up for the current run of Bluedroid; cleared when Bluetooth stops
   bool a2dp_up_{false};
+  uint8_t a2dp_stale_wait_{0};     // polls spent waiting for a stale A2DP session to deinitialise
   bool host_down_pending_{false};  // Bluedroid waits to be taken down until A2DP has deinitialised
   std::atomic<bool> a2dp_deinit_done_{false};
 #ifdef USE_USB_BLUETOOTH_SPEAKER_BUTTONS
