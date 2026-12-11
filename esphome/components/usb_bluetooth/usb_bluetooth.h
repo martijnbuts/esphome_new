@@ -112,6 +112,10 @@ class USBBluetooth final : public usb_host::USBClient {
   void a2dp_fill_(int16_t *frames, size_t count);
   // Bluedroid's BTC task
   void a2dp_connection_(int state, const uint8_t *address);
+  void a2dp_deinit_done_event_() {
+    this->a2dp_deinit_done_.store(true, std::memory_order_release);
+    this->enable_loop_soon_any_context();
+  }
   void a2dp_media_ack_(int cmd, int status);
   void speaker_name_(const uint8_t *address, const char *name);
   void found_speaker_(const uint8_t *address, uint32_t cod, const char *name, int8_t rssi);
