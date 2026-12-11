@@ -528,8 +528,11 @@ void USBBluetooth::send_command_(uint16_t opcode, const uint8_t *params, size_t 
   // A device-recipient class request: wIndex is 0 (Bluetooth Core, USB transport)
   const bool sent = this->control_transfer(
       HCI_COMMAND_REQUEST_TYPE, 0, 0, 0,
-      [opcode](const usb_host::TransferStatus &status) {
-        ESP_LOGV(TAG, "TEST: command 0x%04X control done, status %u", opcode, status.error_code);
+      [opcode, sent_at = millis()](const usb_host::TransferStatus &status) {
+        const uint32_t took = millis() - sent_at;
+        if (took >= 3 || !status.success)
+          ESP_LOGW(TAG, "TEST: command 0x%04X control done after %u ms, status %u, len %u", opcode,
+                   static_cast<unsigned>(took), status.error_code, static_cast<unsigned>(status.data_len));
         if (!status.success) {
           ESP_LOGW(TAG, "HCI command 0x%04X not taken (status %u)", opcode, status.error_code);
         }
