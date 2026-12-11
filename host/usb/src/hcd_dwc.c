@@ -348,6 +348,7 @@ struct port_obj {
 static bool s_port_inited[HCD_NUM_PORTS] = {0};
 static port_t *s_dbg_port = NULL;  // TEST ONLY
 static volatile uint32_t s_dbg_cnt[8];  // TEST ONLY: periodic split events
+static volatile uint32_t s_dbg_ny[16];  // TEST ONLY: NYETs before a periodic IN split completed
 
 // ------------------------------------------------- Forward Declare ---------------------------------------------------
 
@@ -1018,7 +1019,7 @@ according to the HAL's frame list, since Buffer DMA mode has no periodic schedul
 #define BD_QTD_ACTIVE           (1U << 31)
 
 #define BD_MAX_ERRORS           3   // Consecutive transaction errors before a transfer fails
-#define BD_MAX_CSPLIT_NYETS     6   // Periodic complete splits answered NYET before the (micro)frame is given up
+#define BD_MAX_CSPLIT_NYETS     14  // Periodic complete splits answered NYET before the (micro)frame is given up
 #define BD_QUICK_NAKS           8   // Bulk and control split NAKs retried a microframe later, after data moved
 #define BD_TT_UFRAME_BYTES      188 // The most a translator takes of an OUT payload in one microframe
 #define BD_ISOC_CSPLIT_FIRST    2   // Microframes from an isochronous IN start split to its first complete split
@@ -1674,7 +1675,10 @@ static usb_dwc_hal_chan_event_t bd_decode_intr(pipe_t *pipe)
             return bd_go_on(pipe, false);
         }
         if (hcint & (USB_DWC_LL_INTR_CHAN_XFERCOMPL | USB_DWC_LL_INTR_CHAN_ACK)) {
-            if (periodic && is_in) s_dbg_cnt[6]++;  // TEST ONLY: periodic IN split completions
+            if (periodic && is_in) {  // TEST ONLY: periodic IN split completions
+                s_dbg_cnt[6]++;
+                s_dbg_ny[bd->nyets < 15 ? bd->nyets : 15]++;
+            }
             bd->csplit = 0;
             bd->nyets = 0;
             bd->errors = 0;
@@ -4350,6 +4354,9 @@ void hcd_bdma_debug_dump(void)
     HCD_EXIT_CRITICAL();
     ESP_LOGE("HCDDBG", "psplit: ss_xact %"PRIu32" cs_xact %"PRIu32" tgl %"PRIu32" ss_frmovr %"PRIu32" cs_frmovr %"PRIu32" nyet_giveup %"PRIu32" in_cplt %"PRIu32" other %"PRIu32,
              s_dbg_cnt[0], s_dbg_cnt[1], s_dbg_cnt[2], s_dbg_cnt[3], s_dbg_cnt[4], s_dbg_cnt[5], s_dbg_cnt[6], s_dbg_cnt[7]);
+    ESP_LOGE("HCDDBG", "nyets before data 0-15: %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32,
+             s_dbg_ny[0], s_dbg_ny[1], s_dbg_ny[2], s_dbg_ny[3], s_dbg_ny[4], s_dbg_ny[5], s_dbg_ny[6], s_dbg_ny[7],
+             s_dbg_ny[8], s_dbg_ny[9], s_dbg_ny[10], s_dbg_ny[11], s_dbg_ny[12], s_dbg_ny[13], s_dbg_ny[14], s_dbg_ny[15]);
     ESP_LOGE("HCDDBG", "wait 0x%04"PRIx32" sof %"PRIu32" ena %"PRIu32" frnum %"PRIu32" ttclears %d bdma %d", wait, sof_on, ena, fr, ntt, port->bdma);
     pipe_t *pipe;
     for (int l = 0; l < 2; l++) {
