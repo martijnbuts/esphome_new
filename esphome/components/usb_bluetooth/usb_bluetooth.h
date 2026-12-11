@@ -192,6 +192,7 @@ class USBBluetooth final : public usb_host::USBClient {
 #endif
   // Main loop.
   void send_command_(uint16_t opcode, const uint8_t *params, size_t len);
+  void submit_command_();
   void handle_command_complete_(const uint8_t *ret, size_t len);
   void next_fragment_();
   void finish_probe_(bool ok);
@@ -210,6 +211,10 @@ class USBBluetooth final : public usb_host::USBClient {
   std::atomic<bool> complete_ready_{false};
   // Set by the USB task when the event or ACL read stopped and could not be queued again.
   std::atomic<bool> events_stopped_{false};
+  // Set while the control transfer of a probe command is in flight; cleared by its completion on the USB task
+  std::atomic<bool> command_busy_{false};
+  // A probe command waits in command_ for the previous one's control transfer to complete (main loop only)
+  bool command_queued_{false};
   uint8_t complete_[EVENT_MAX]{};
   size_t complete_len_{0};
   // Event reassembly, USB task only. Byte 0 is kept free for the H4 packet type.
