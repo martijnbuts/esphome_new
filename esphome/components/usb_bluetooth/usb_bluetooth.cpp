@@ -523,6 +523,10 @@ void USBBluetooth::send_command_(uint16_t opcode, const uint8_t *params, size_t 
   this->pending_opcode_.store(opcode, std::memory_order_release);
   this->set_timeout(COMMAND_TIMEOUT_ID, COMMAND_TIMEOUT_MS, [this]() {
     ESP_LOGE(TAG, "No answer to HCI command 0x%04X", this->pending_opcode_.load(std::memory_order_acquire));
+    ESP_LOGW(TAG, "TEST: fragment %u of %u, control busy %d, queued %d, slots 0x%04X, event_len %u",
+             static_cast<unsigned>(this->fragment_), static_cast<unsigned>(this->fragment_count_),
+             this->command_busy_.load() ? 1 : 0, this->command_queued_ ? 1 : 0,
+             static_cast<unsigned>(this->get_trq_in_use()), static_cast<unsigned>(this->event_len_));
     this->finish_probe_(false);
   });
   // The controller's event can arrive before the host library reports the control transfer done: it reports
