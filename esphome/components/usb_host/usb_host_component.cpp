@@ -26,10 +26,14 @@ esp_err_t __wrap_hcd_port_command(void *port_hdl, int command) {
 // NOLINTEND(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,readability-identifier-naming)
 #endif
 
+#include "esp_intr_alloc.h"
+
 namespace esphome::usb_host {
 
 void USBHost::setup() {
   usb_host_config_t config{};
+  // TEST ONLY: split transactions are timed by the interrupt handler; run it above the level-1 interrupts
+  config.intr_flags = ESP_INTR_FLAG_LEVEL3;
 #ifdef USE_USB_HOST_FIFO_CONFIG
   // Sized in Python from component requests
   config.fifo_settings_custom.rx_fifo_lines = USB_HOST_FIFO_RX_LINES;

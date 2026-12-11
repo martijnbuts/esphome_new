@@ -759,6 +759,8 @@ void USBBluetooth::finish_probe_(bool ok) {
   this->pending_opcode_.store(0, std::memory_order_release);
   this->download_ = nullptr;
   this->step_ = ok ? ProbeStep::PROBE_STEP_READY : ProbeStep::PROBE_STEP_FAILED;
+  if (ok)
+    hcd_bdma_debug_dump();  // TEST ONLY
   if (ok) {
     this->status_clear_warning();
 #ifdef USE_USB_BLUETOOTH_BLUEDROID
