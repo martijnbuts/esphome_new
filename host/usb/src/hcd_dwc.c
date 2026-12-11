@@ -231,6 +231,9 @@ typedef struct {
     uint8_t ping: 1;                // The next OUT run starts with PING
     uint8_t halt_req: 1;            // A halt was requested
     uint8_t at_set: 1;              // Isochronous split: the next run waits for microframe "at"
+    uint16_t dbg_ss;                // TEST ONLY: microframe the start split completed in
+    uint16_t dbg_last;              // TEST ONLY: microframe of the last split result
+    uint8_t dbg_maxgap;             // TEST ONLY: largest gap between results in this transaction
 } bdma_t;
 #endif // HCD_BUFFER_DMA
 
@@ -348,7 +351,8 @@ struct port_obj {
 static bool s_port_inited[HCD_NUM_PORTS] = {0};
 static port_t *s_dbg_port = NULL;  // TEST ONLY
 static volatile uint32_t s_dbg_cnt[8];  // TEST ONLY: periodic split events
-static volatile uint32_t s_dbg_ny[16];  // TEST ONLY: NYETs before a periodic IN split completed
+static volatile uint32_t s_dbg_ny[16];
+static volatile uint32_t s_ss_uf[8], s_fail_ss[8], s_ok_gap[8], s_fail_gap[8], s_ok_span[16], s_fail_span[16];  // TEST ONLY  // TEST ONLY: NYETs before a periodic IN split completed
 
 // ------------------------------------------------- Forward Declare ---------------------------------------------------
 
@@ -1019,7 +1023,7 @@ according to the HAL's frame list, since Buffer DMA mode has no periodic schedul
 #define BD_QTD_ACTIVE           (1U << 31)
 
 #define BD_MAX_ERRORS           3   // Consecutive transaction errors before a transfer fails
-#define BD_MAX_CSPLIT_NYETS     14  // Periodic complete splits answered NYET before the (micro)frame is given up
+#define BD_MAX_CSPLIT_NYETS     6   // Periodic complete splits answered NYET before the (micro)frame is given up
 #define BD_QUICK_NAKS           8   // Bulk and control split NAKs retried a microframe later, after data moved
 #define BD_TT_UFRAME_BYTES      188 // The most a translator takes of an OUT payload in one microframe
 #define BD_ISOC_CSPLIT_FIRST    2   // Microframes from an isochronous IN start split to its first complete split
@@ -1635,8 +1639,20 @@ static usb_dwc_hal_chan_event_t bd_decode_intr(pipe_t *pipe)
     }
 
     if (split) {
+        const uint32_t dbg_now = bd_frnum(pipe->port);  // TEST ONLY
+        if (periodic && bd->csplit) {
+            uint32_t gap = (dbg_now - bd->dbg_last) & 0x3FFF;
+            if (gap > bd->dbg_maxgap) bd->dbg_maxgap = gap > 255 ? 255 : gap;
+            bd->dbg_last = dbg_now;
+        }
         if (!bd->csplit) {
             if (hcint & USB_DWC_LL_INTR_CHAN_ACK) {
+                if (periodic) {  // TEST ONLY
+                    bd->dbg_ss = dbg_now;
+                    bd->dbg_last = dbg_now;
+                    bd->dbg_maxgap = 0;
+                    s_ss_uf[dbg_now & 7]++;
+                }
                 // The translator took the start split: ask for the result
                 bd->csplit = 1;
                 bd->errors = 0;
@@ -1652,6 +1668,9 @@ static usb_dwc_hal_chan_event_t bd_decode_intr(pipe_t *pipe)
             }
             if (periodic && bd->nyets > BD_MAX_CSPLIT_NYETS) {
                 s_dbg_cnt[5]++;  // TEST ONLY
+                s_fail_gap[bd->dbg_maxgap < 7 ? bd->dbg_maxgap : 7]++;
+                s_fail_ss[bd->dbg_ss & 7]++;
+                { uint32_t span = (dbg_now - bd->dbg_ss) & 0x3FFF; s_fail_span[span < 15 ? span : 15]++; }
                 bd->csplit = 0;
                 bd->nyets = 0;
                 return bd_go_on(pipe, false);
@@ -1678,6 +1697,8 @@ static usb_dwc_hal_chan_event_t bd_decode_intr(pipe_t *pipe)
             if (periodic && is_in) {  // TEST ONLY: periodic IN split completions
                 s_dbg_cnt[6]++;
                 s_dbg_ny[bd->nyets < 15 ? bd->nyets : 15]++;
+                s_ok_gap[bd->dbg_maxgap < 7 ? bd->dbg_maxgap : 7]++;
+                { uint32_t span = (dbg_now - bd->dbg_ss) & 0x3FFF; s_ok_span[span < 15 ? span : 15]++; }
             }
             bd->csplit = 0;
             bd->nyets = 0;
@@ -4357,6 +4378,14 @@ void hcd_bdma_debug_dump(void)
     ESP_LOGE("HCDDBG", "nyets before data 0-15: %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32,
              s_dbg_ny[0], s_dbg_ny[1], s_dbg_ny[2], s_dbg_ny[3], s_dbg_ny[4], s_dbg_ny[5], s_dbg_ny[6], s_dbg_ny[7],
              s_dbg_ny[8], s_dbg_ny[9], s_dbg_ny[10], s_dbg_ny[11], s_dbg_ny[12], s_dbg_ny[13], s_dbg_ny[14], s_dbg_ny[15]);
+#define H8(a) a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]
+#define F8 "%"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32
+    ESP_LOGE("HCDDBG", "ss uframe all  " F8, H8(s_ss_uf));
+    ESP_LOGE("HCDDBG", "ss uframe fail " F8, H8(s_fail_ss));
+    ESP_LOGE("HCDDBG", "max gap ok     " F8, H8(s_ok_gap));
+    ESP_LOGE("HCDDBG", "max gap fail   " F8, H8(s_fail_gap));
+    ESP_LOGE("HCDDBG", "span ok 0-7    " F8 " | 8-15 " F8, H8(s_ok_span), H8((s_ok_span + 8)));
+    ESP_LOGE("HCDDBG", "span fail 0-7  " F8 " | 8-15 " F8, H8(s_fail_span), H8((s_fail_span + 8)));
     ESP_LOGE("HCDDBG", "wait 0x%04"PRIx32" sof %"PRIu32" ena %"PRIu32" frnum %"PRIu32" ttclears %d bdma %d", wait, sof_on, ena, fr, ntt, port->bdma);
     pipe_t *pipe;
     for (int l = 0; l < 2; l++) {
