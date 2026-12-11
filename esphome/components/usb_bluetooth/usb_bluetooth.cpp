@@ -1407,7 +1407,8 @@ void USBBluetooth::a2dp_poll_step_() {
   if (this->found_changed_.exchange(false, std::memory_order_acq_rel) && this->speaker_select_ != nullptr)
     this->speaker_select_->update_options();
 #endif
-  if (esp32_ble::global_ble == nullptr || !esp32_ble::global_ble->is_active()) {
+  // host_down_pending_: Bluedroid still runs until A2DP has deinitialised, but nothing may set A2DP up again
+  if (esp32_ble::global_ble == nullptr || !esp32_ble::global_ble->is_active() || this->host_down_pending_) {
     // Bluetooth stopped (dongle unplugged): no disconnect event follows
     if (this->a2dp_state_.load(std::memory_order_acquire) != A2DP_IDLE)
       this->speaker_changed_.store(true, std::memory_order_release);
