@@ -240,8 +240,58 @@ void USBBluetooth::send_done_() {
 // USB task. Bluedroid copies the packet before returning.
 void USBBluetooth::to_host_(uint8_t *h4, size_t len) {
   const auto *host = this->host_;
-  if (host != nullptr && this->host_attached_.load(std::memory_order_acquire))
-    host->notify_host_recv(h4, static_cast<uint16_t>(len));
+  if (host == nullptr || !this->host_attached_.load(std::memory_order_acquire))
+    return;
+  if (h4[0] == H4_EVENT)
+    this->track_link_(h4 + 1, len - 1);
+  host->notify_host_recv(h4, static_cast<uint16_t>(len));
+}
+
+// The links Bluedroid has open, from the events it receives, so they can be reported closed when the dongle goes
+void USBBluetooth::track_link_(const uint8_t *event, size_t len) {
+  static constexpr uint8_t HCI_EVENT_CONNECTION_COMPLETE = 0x03;
+  static constexpr uint8_t HCI_EVENT_DISCONNECTION_COMPLETE = 0x05;
+  static constexpr uint8_t HCI_EVENT_LE_META = 0x3E;
+  uint16_t handle;
+  bool opened;
+  if (event[0] == HCI_EVENT_CONNECTION_COMPLETE && len >= 5 && event[2] == 0) {
+    handle = encode_uint16(event[4], event[3]);
+    opened = true;
+  } else if (event[0] == HCI_EVENT_DISCONNECTION_COMPLETE && len >= 5 && event[2] == 0) {
+    handle = encode_uint16(event[4], event[3]);
+    opened = false;
+  } else if (event[0] == HCI_EVENT_LE_META && len >= 6 && (event[2] == 0x01 || event[2] == 0x0A) && event[3] == 0) {
+    // LE Connection Complete and LE Enhanced Connection Complete
+    handle = encode_uint16(event[5], event[4]);
+    opened = true;
+  } else {
+    return;
+  }
+  handle &= 0x0FFF;
+  for (auto &link : this->links_) {
+    if (opened ? link == NO_LINK : link == handle) {
+      link = opened ? handle : NO_LINK;
+      return;
+    }
+  }
+}
+
+// Main loop, when the dongle is gone: every open link is reported closed, as a controller does when it loses them
+void USBBluetooth::close_links_() {
+  static constexpr uint8_t REASON_CONNECTION_TIMEOUT = 0x08;
+  for (auto &link : this->links_) {
+    if (link == NO_LINK)
+      continue;
+    uint8_t complete[] = {H4_EVENT,
+                          0x05,
+                          4,
+                          0,
+                          static_cast<uint8_t>(link & 0xFF),
+                          static_cast<uint8_t>(link >> 8),
+                          REASON_CONNECTION_TIMEOUT};
+    link = NO_LINK;
+    this->to_host_(complete, sizeof(complete));
+  }
 }
 
 // An ACL packet goes to the dongle in one bulk transfer, whose buffer is USB_MAX_PACKET_SIZE bytes. The controller
@@ -414,11 +464,24 @@ void USBBluetooth::on_connected() {
     }
   }
 #endif
+#ifdef USE_USB_BLUETOOTH_BLUEDROID
+  if (this->restart_host_ && this->host_attached_.load(std::memory_order_acquire)) {
+    // Bluedroid of the last dongle still runs and would take the probe's answers: wait until it is down
+#ifdef USE_USB_BLUETOOTH_A2DP
+    this->take_host_down_();
+#endif
+    this->probe_waiting_ = true;
+    return;
+  }
+#endif
   this->step_ = ProbeStep::PROBE_STEP_RESET;
   this->send_command_(OP_RESET, nullptr, 0);
 }
 
 void USBBluetooth::on_disconnected() {
+#ifdef USE_USB_BLUETOOTH_BLUEDROID
+  this->probe_waiting_ = false;
+#endif
   this->generation_.fetch_add(1, std::memory_order_acq_rel);
   this->cancel_timeout(COMMAND_TIMEOUT_ID);
   this->pending_opcode_.store(0, std::memory_order_release);
@@ -451,6 +514,7 @@ void USBBluetooth::on_disconnected() {
   // Bluedroid stays attached until esp32_ble has taken it down; answer_without_controller_() answers it meanwhile
   if (this->host_attached_.load(std::memory_order_acquire) && !this->restart_host_) {
     this->restart_host_ = true;
+    this->close_links_();
 #ifdef USE_USB_BLUETOOTH_A2DP
     // The A2DP and AVRCP APIs keep their own "initialised" flags across a Bluedroid restart, and refuse to
     // initialise again (ESP_ERR_INVALID_STATE) unless their deinitialisation finished while Bluedroid still ran.
@@ -621,6 +685,13 @@ void USBBluetooth::submit_command_() {
 
 void USBBluetooth::loop() {
   bool work = this->process_usb_events_();
+#ifdef USE_USB_BLUETOOTH_BLUEDROID
+  if (this->probe_waiting_ && !this->host_attached_.load(std::memory_order_acquire)) {
+    this->probe_waiting_ = false;
+    this->step_ = ProbeStep::PROBE_STEP_RESET;
+    this->send_command_(OP_RESET, nullptr, 0);
+  }
+#endif
 #ifdef USE_USB_BLUETOOTH_A2DP
   if (this->host_down_pending_ && this->a2dp_deinit_done_.load(std::memory_order_acquire))
     this->take_host_down_();
