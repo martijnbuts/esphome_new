@@ -422,6 +422,18 @@ void USBBluetooth::on_disconnected() {
   // Bluedroid stays attached until esp32_ble has taken it down; answer_without_controller_() answers it meanwhile
   if (this->host_attached_.load(std::memory_order_acquire) && !this->restart_host_) {
     this->restart_host_ = true;
+#ifdef USE_USB_BLUETOOTH_A2DP
+    // The A2DP and AVRCP APIs keep their own "initialised" flags across a Bluedroid restart, and refuse to
+    // initialise again (ESP_ERR_INVALID_STATE) unless they were deinitialised while Bluedroid still ran
+    if (this->a2dp_up_) {
+      esp_a2d_source_deinit();
+#ifdef USE_USB_BLUETOOTH_SPEAKER_BUTTONS
+      esp_avrc_tg_deinit();
+#endif
+      esp_avrc_ct_deinit();
+      this->a2dp_up_ = false;
+    }
+#endif
     esp32_ble::global_ble->disable();
   }
 #endif
