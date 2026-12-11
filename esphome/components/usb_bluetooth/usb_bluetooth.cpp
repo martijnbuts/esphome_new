@@ -90,7 +90,7 @@ void USBBluetooth::hci_send(const uint8_t *h4, uint16_t len) {
       return;
     const uint16_t opcode = encode_uint16(h4[2], h4[1]);
     if (opcode == OP_DISCONNECT && len >= 6) {
-      // The link went with the dongle. Report it closed, or Bluedroid keeps the link and A2DP never deinitialises.
+      // The link went with the dongle. Report it closed, or Bluedroid keeps the link.
       this->answer_disconnect_(encode_uint16(h4[5], h4[4]));
     } else {
       this->answer_without_controller_(opcode);
@@ -203,8 +203,58 @@ void USBBluetooth::send_done_() {
 // USB task. Bluedroid copies the packet before returning.
 void USBBluetooth::to_host_(uint8_t *h4, size_t len) {
   const auto *host = this->host_;
-  if (host != nullptr && this->host_attached_.load(std::memory_order_acquire))
-    host->notify_host_recv(h4, static_cast<uint16_t>(len));
+  if (host == nullptr || !this->host_attached_.load(std::memory_order_acquire))
+    return;
+  if (h4[0] == H4_EVENT)
+    this->track_link_(h4 + 1, len - 1);
+  host->notify_host_recv(h4, static_cast<uint16_t>(len));
+}
+
+// The links Bluedroid has open, from the events it receives, so they can be reported closed when the dongle goes
+void USBBluetooth::track_link_(const uint8_t *event, size_t len) {
+  static constexpr uint8_t HCI_EVENT_CONNECTION_COMPLETE = 0x03;
+  static constexpr uint8_t HCI_EVENT_DISCONNECTION_COMPLETE = 0x05;
+  static constexpr uint8_t HCI_EVENT_LE_META = 0x3E;
+  uint16_t handle;
+  bool opened;
+  if (event[0] == HCI_EVENT_CONNECTION_COMPLETE && len >= 5 && event[2] == 0) {
+    handle = encode_uint16(event[4], event[3]);
+    opened = true;
+  } else if (event[0] == HCI_EVENT_DISCONNECTION_COMPLETE && len >= 5 && event[2] == 0) {
+    handle = encode_uint16(event[4], event[3]);
+    opened = false;
+  } else if (event[0] == HCI_EVENT_LE_META && len >= 6 && (event[2] == 0x01 || event[2] == 0x0A) && event[3] == 0) {
+    // LE Connection Complete and LE Enhanced Connection Complete
+    handle = encode_uint16(event[5], event[4]);
+    opened = true;
+  } else {
+    return;
+  }
+  handle &= 0x0FFF;
+  for (auto &link : this->links_) {
+    if (opened ? link == NO_LINK : link == handle) {
+      link = opened ? handle : NO_LINK;
+      return;
+    }
+  }
+}
+
+// Main loop, when the dongle is gone: every open link is reported closed, as a controller does when it loses them
+void USBBluetooth::close_links_() {
+  static constexpr uint8_t REASON_CONNECTION_TIMEOUT = 0x08;
+  for (auto &link : this->links_) {
+    if (link == NO_LINK)
+      continue;
+    uint8_t complete[] = {H4_EVENT,
+                          0x05,
+                          4,
+                          0,
+                          static_cast<uint8_t>(link & 0xFF),
+                          static_cast<uint8_t>(link >> 8),
+                          REASON_CONNECTION_TIMEOUT};
+    link = NO_LINK;
+    this->to_host_(complete, sizeof(complete));
+  }
 }
 
 // USB task. ACL packets are put back together by their own length field, like events.
@@ -354,11 +404,21 @@ void USBBluetooth::on_connected() {
     }
   }
 #endif
+#ifdef USE_USB_BLUETOOTH_BLUEDROID
+  if (this->restart_host_ && this->host_attached_.load(std::memory_order_acquire)) {
+    // Bluedroid of the last dongle still runs and would take the probe's answers: wait until it is down
+    this->probe_waiting_ = true;
+    return;
+  }
+#endif
   this->step_ = ProbeStep::PROBE_STEP_RESET;
   this->send_command_(OP_RESET, nullptr, 0);
 }
 
 void USBBluetooth::on_disconnected() {
+#ifdef USE_USB_BLUETOOTH_BLUEDROID
+  this->probe_waiting_ = false;
+#endif
   this->generation_.fetch_add(1, std::memory_order_acq_rel);
   this->cancel_timeout(COMMAND_TIMEOUT_ID);
   this->pending_opcode_.store(0, std::memory_order_release);
@@ -392,6 +452,7 @@ void USBBluetooth::on_disconnected() {
   // Bluedroid stays attached until esp32_ble has taken it down; answer_without_controller_() answers it meanwhile
   if (this->host_attached_.load(std::memory_order_acquire) && !this->restart_host_) {
     this->restart_host_ = true;
+    this->close_links_();
     esp32_ble::global_ble->disable();
   }
 #endif
@@ -510,6 +571,13 @@ void USBBluetooth::send_command_(uint16_t opcode, const uint8_t *params, size_t 
 
 void USBBluetooth::loop() {
   bool work = this->process_usb_events_();
+#ifdef USE_USB_BLUETOOTH_BLUEDROID
+  if (this->probe_waiting_ && !this->host_attached_.load(std::memory_order_acquire)) {
+    this->probe_waiting_ = false;
+    this->step_ = ProbeStep::PROBE_STEP_RESET;
+    this->send_command_(OP_RESET, nullptr, 0);
+  }
+#endif
   // After process_usb_events_(): a stop caused by removing the dongle is then already a disconnect
   if (this->events_stopped_.exchange(false, std::memory_order_acq_rel) && this->intf_ != 0xFF &&
       this->step_ != ProbeStep::PROBE_STEP_FAILED) {
