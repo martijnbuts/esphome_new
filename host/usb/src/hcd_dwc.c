@@ -14,6 +14,7 @@
 #include "esp_private/critical_section.h"
 #include "esp_heap_caps.h"
 #include "esp_intr_alloc.h"
+#include <inttypes.h>
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_memory_utils.h"
@@ -345,6 +346,7 @@ struct port_obj {
 // With s_port_inited[] we can check if a port has been initialized -> to provide singleton handle for each root port
 // Each peripheral is a root port
 static bool s_port_inited[HCD_NUM_PORTS] = {0};
+static port_t *s_dbg_port = NULL;  // TEST ONLY
 
 // ------------------------------------------------- Forward Declare ---------------------------------------------------
 
@@ -2675,6 +2677,7 @@ esp_err_t hcd_port_init(int port_number, const hcd_port_config_t *port_config, h
     }
 
     esp_intr_enable(port_obj->isr_hdl);
+    s_dbg_port = port_obj;  // TEST ONLY
     *port_hdl = (hcd_port_handle_t)port_obj;
     ESP_LOGD(HCD_DWC_TAG, "FIFO config lines: RX=%" PRIu32 ", PTX=%" PRIu32 ", NPTX=%" PRIu32,
              port_obj->fifo_config.rx_fifo_lines,
@@ -4319,4 +4322,39 @@ esp_err_t hcd_urb_abort(urb_t *urb)
     }   // Otherwise, the URB is in-flight or already done thus cannot be aborted
     HCD_EXIT_CRITICAL();
     return ESP_OK;
+}
+
+// TEST ONLY: print the Buffer DMA state of every pipe
+void hcd_bdma_debug_dump(void)
+{
+    port_t *port = s_dbg_port;
+    if (port == NULL) {
+        return;
+    }
+    HCD_ENTER_CRITICAL();
+    uint32_t wait = port->bdma_wait_mask;
+    uint32_t msk = port->hal->dev->gintmsk_reg.val;
+    uint32_t fr = bd_frnum(port);
+    uint32_t sof_on = (msk & USB_DWC_LL_INTR_CORE_SOF) ? 1 : 0;
+    uint32_t ena = port->flags.conn_dev_ena;
+    int ntt = port->tt_clears_num;
+    HCD_EXIT_CRITICAL();
+    ESP_LOGW("HCDDBG", "wait 0x%04"PRIx32" sof %"PRIu32" ena %"PRIu32" frnum %"PRIu32" ttclears %d bdma %d", wait, sof_on, ena, fr, ntt, port->bdma);
+    pipe_t *pipe;
+    for (int l = 0; l < 2; l++) {
+        pipe_t *first = (l == 0) ? TAILQ_FIRST(&port->pipes_active_tailq) : TAILQ_FIRST(&port->pipes_idle_tailq);
+        for (pipe = first; pipe != NULL; pipe = TAILQ_NEXT(pipe, tailq_entry)) {
+            uint32_t inlist = 0;
+            for (int i = 0; i < FRAME_LIST_LEN; i++) {
+                if (((uint32_t *)port->frame_list)[i] & (1U << pipe->chan_obj->flags.chan_idx)) {
+                    inlist++;
+                }
+            }
+            ESP_LOGW("HCDDBG", "%s ch %d type %d dev %d ep 0x%02X tt %d/%d bd.state %d cs %d ny %d halt %d act %d st %d frl %"PRIu32" hcchar 0x%08"PRIx32,
+                     l == 0 ? "A" : "I", pipe->chan_obj->flags.chan_idx, pipe->ep_char.type, pipe->ep_char.dev_addr,
+                     pipe->ep_char.bEndpointAddress, pipe->tt_hub_addr, pipe->tt_port_num, pipe->bdma.state,
+                     pipe->bdma.csplit, pipe->bdma.nyets, pipe->bdma.halt_req, pipe->chan_obj->flags.active, pipe->state,
+                     inlist, pipe->chan_obj->regs->hcchar_reg.val);
+        }
+    }
 }
