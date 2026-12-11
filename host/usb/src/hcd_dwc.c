@@ -1662,6 +1662,14 @@ static usb_dwc_hal_chan_event_t bd_decode_intr(pipe_t *pipe)
                 // The translator took the start split: ask for the result
                 bd->csplit = 1;
                 bd->errors = 0;
+                if (pipe->ep_char.type == USB_DWC_XFER_TYPE_INTR) {
+                    // The full-speed transaction runs in Y+1, so the result can be collected from Y+2 on. Started
+                    // from the SOF interrupt for that microframe rather than from this interrupt: a complete split
+                    // that slips a microframe finds the result already dropped by the translator.
+                    bd->at = (bd->uf + 2) & 0x3FFF;
+                    bd->at_set = 1;
+                    return bd_go_on(pipe, false);
+                }
                 return bd_go_on(pipe, true);
             }
             // NAK (or NYET): the translator's buffer is busy. Try again in the next frame (bd_sof() says when).
@@ -1684,6 +1692,11 @@ static usb_dwc_hal_chan_event_t bd_decode_intr(pipe_t *pipe)
                 { uint32_t span = (dbg_now - bd->dbg_ss) & 0x3FFF; s_fail_span[span < 15 ? span : 15]++; }
                 bd->csplit = 0;
                 bd->nyets = 0;
+                return bd_go_on(pipe, false);
+            }
+            if (pipe->ep_char.type == USB_DWC_XFER_TYPE_INTR) {
+                bd->at = (bd->uf + 1) & 0x3FFF;
+                bd->at_set = 1;
                 return bd_go_on(pipe, false);
             }
             // Ask again in the next microframe (a periodic channel is started for it now; a bulk or control one
@@ -2047,7 +2060,22 @@ static void bd_sof(port_t *port, bool *yield)
                 }
                 break;
             case USB_DWC_XFER_TYPE_INTR:
-                if (sched & bit) {
+                if (pipe->bdma.at_set) {
+                    // A complete split waiting for its microframe
+                    uint32_t ahead = ((uint32_t)pipe->bdma.at - next) & 0x3FFF;
+                    if (ahead == 0) {
+                        pipe->bdma.at_set = 0;
+                        pipe->bdma.uf = next;
+                        bd_arm(pipe, next & 1);
+                    } else if (ahead > 8) {
+                        // Its microframe went by: the translator has dropped the result. Start over.
+                        s_dbg_cnt[7]++;  // TEST ONLY: missed complete split microframes
+                        pipe->bdma.at_set = 0;
+                        pipe->bdma.csplit = 0;
+                        pipe->bdma.nyets = 0;
+                    }
+                } else if (sched & bit) {
+                    pipe->bdma.uf = next;
                     bd_arm(pipe, next & 1);
                 }
                 break;
