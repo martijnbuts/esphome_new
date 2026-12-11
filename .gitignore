@@ -1,0 +1,13 @@
+**/dist/**
+**/build*/**
+**/__pycache__/**
+sdkconfig
+sdkconfig.old
+dependencies.lock
+**/managed_components/**
+.vscode/
+warnings.txt
+docs/_build/**
+**/TODO
+**/venv/**
+**/.cache

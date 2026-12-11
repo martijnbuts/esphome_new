@@ -1,0 +1,140 @@
+device/esp_tinyusb:
+  depends_filepatterns:
+    - 'device/esp_tinyusb/**'
+  enable:
+    - if: SOC_USB_OTG_SUPPORTED == 1
+
+device/esp_tinyusb/test_apps/power_management:
+  depends_filepatterns:
+    - 'device/esp_tinyusb/**'
+  disable:
+    - if: CONFIG_NAME in ["otg_wake", "pm_otg_wake"] and IDF_TARGET not in ["esp32p4", "esp32s31"]
+      reason: USB OTG wakeup test configs only apply to esp32p4 and esp32s31
+  enable:
+    - if: SOC_USB_OTG_SUPPORTED == 1
+
+device/esp_tinyusb/test_apps/msc_async_io:
+  depends_filepatterns:
+    - 'device/esp_tinyusb/**'
+  enable:
+    - if: SOC_USB_OTG_SUPPORTED == 1 and IDF_VERSION >= "6.0.4"
+      reason: RAM disk is exposed through esp_blockdev, supported by esp_tinyusb MSC since IDF 6.0.4
+
+host/class/cdc:
+  depends_filepatterns:
+    - 'host/class/cdc/**'
+    - 'host/usb/**'
+    - 'device/esp_tinyusb/**' # For MSC mock device
+  enable:
+    - if: SOC_USB_OTG_SUPPORTED == 1
+
+host/class/hid:
+  depends_filepatterns:
+    - 'host/class/hid/**'
+    - 'host/usb/**'
+    - 'device/esp_tinyusb/**' # For HID mock device
+  enable:
+    - if: SOC_USB_OTG_SUPPORTED == 1
+
+host/class/msc:
+  depends_filepatterns:
+    - 'host/class/msc/**'
+    - 'host/usb/**'
+    - 'device/esp_tinyusb/**' # For MSC mock device
+  enable:
+    - if: SOC_USB_OTG_SUPPORTED == 1
+
+type_c:
+  depends_filepatterns:
+    - 'type_c/**'
+  disable:
+    - if: IDF_TARGET in ["linux"]
+    - if: SOC_I2C_SUPPORTED == 0
+      reason: Type-C TCPM backend requires I2C support (FUSB302)
+
+host/class/uac:
+  depends_filepatterns:
+    - 'host/class/uac/**'
+    - 'host/usb/**'
+  enable:
+    - if: SOC_USB_OTG_SUPPORTED == 1
+
+host/class/uvc:
+  depends_filepatterns:
+    - 'host/class/uvc/**'
+    - 'host/usb/**'
+  enable:
+    - if: SOC_USB_OTG_SUPPORTED == 1
+
+host/class/uvc/usb_host_uvc/examples/camera_display:
+  depends_filepatterns:
+    - 'host/class/uvc/**'
+  enable:
+    - if: (IDF_VERSION >= "5.3.0")
+      reason: This example uses esp_lcd API introduced in v5.3
+
+host/usb:
+  depends_filepatterns:
+    - 'host/usb/**'
+  enable:
+    - if: SOC_USB_OTG_SUPPORTED == 1 and ENV_VAR_USB_COMP_MANAGED == "yes"
+      reason: USB Component tests with native USB component are already running in esp-idf CI
+  disable:
+    - if: IDF_VERSION < "5.5.3"
+      reason: We will support component overriding only in service releases
+
+host/usb/test/target_test/enum:
+  depends_filepatterns:
+    - 'host/usb/**'
+  enable:
+    - if: SOC_USB_FSLS_PHY_NUM == 1 and ENV_VAR_USB_COMP_MANAGED == "yes"
+      reason: Test emulates device attach/detach via USB_SRP_BVALID GPIO matrix signal (only present on USB FS peripheral)
+  disable:
+    - if: IDF_VERSION < "5.5.3"
+      reason: We will support component overriding only in service releases
+
+# Host tests
+.host_test_enable_rules: &host_test_enable_rules
+  enable:
+    - if: IDF_TARGET in ["linux"] and (IDF_VERSION >= "6.2.0")
+      reason: USB mocks are run only for the latest version of IDF
+
+host/class/cdc/usb_host_cdc_acm/host_test:
+  <<: *host_test_enable_rules
+  depends_filepatterns:
+    - 'host/class/cdc/**'
+    - 'host/usb/**'
+
+host/class/hid/usb_host_hid/host_test:
+  <<: *host_test_enable_rules
+  depends_filepatterns:
+    - 'host/class/hid/**'
+    - 'host/usb/**'
+
+host/class/msc/usb_host_msc/host_test:
+  <<: *host_test_enable_rules
+  depends_filepatterns:
+    - 'host/class/msc/**'
+    - 'host/usb/**'
+
+host/class/uvc/usb_host_uvc/host_test:
+  <<: *host_test_enable_rules
+  depends_filepatterns:
+    - 'host/class/uvc/**'
+    - 'host/usb/**'
+
+host/class/uac/usb_host_uac/host_test:
+  <<: *host_test_enable_rules
+  depends_filepatterns:
+    - 'host/class/uac/**'
+    - 'host/usb/**'
+
+host/usb/test/host_test/usb_host_layer_test:
+  <<: *host_test_enable_rules
+  depends_filepatterns:
+    - 'host/usb/**'
+
+host/usb/test/host_test/usbh_layer_test:
+  <<: *host_test_enable_rules
+  depends_filepatterns:
+    - 'host/usb/**'
