@@ -40,6 +40,7 @@ static constexpr uint32_t COMMAND_TIMEOUT_MS = 3000;
 // Waits for the A2DP deinitialisation before Bluedroid is taken down (id 1 is A2DP_POLL_ID)
 static constexpr uint32_t A2DP_DEINIT_TIMEOUT_ID = 2;
 static constexpr uint32_t A2DP_DEINIT_TIMEOUT_MS = 3000;
+static constexpr uint8_t A2DP_STALE_WAIT_POLLS = 10;
 #endif
 
 static constexpr uint8_t HCI_CLASS = 0xE0;
@@ -1294,11 +1295,24 @@ bool USBBluetooth::a2dp_setup_() {
   esp_a2d_source_register_data_callback(a2dp_data);
   err = esp_a2d_source_init();
   if (err == ESP_ERR_INVALID_STATE) {
-    // Still initialised from before a Bluedroid restart whose deinit did not finish: deinitialise, retry next time
-    ESP_LOGD(TAG, "A2DP still initialised from the last Bluedroid session; deinitialising");
-    esp_a2d_source_deinit();
+    // Still initialised from a Bluedroid session whose deinit did not finish: deinitialise once, wait for the
+    // event, and give up after A2DP_STALE_WAIT_POLLS polls
+    if (this->a2dp_stale_wait_ == 0) {
+      ESP_LOGD(TAG, "A2DP still initialised from the last Bluedroid session; deinitialising");
+      this->a2dp_deinit_done_.store(false, std::memory_order_release);
+      esp_a2d_source_deinit();
+      this->a2dp_stale_wait_ = 1;
+    } else if (this->a2dp_deinit_done_.exchange(false, std::memory_order_acq_rel)) {
+      this->a2dp_stale_wait_ = 0;  // deinitialised: the next poll initialises again
+    } else if (this->a2dp_stale_wait_ < A2DP_STALE_WAIT_POLLS) {
+      this->a2dp_stale_wait_++;
+    } else if (this->a2dp_stale_wait_ == A2DP_STALE_WAIT_POLLS) {
+      ESP_LOGW(TAG, "A2DP stays initialised from the last Bluedroid session; restart the device to use the speaker");
+      this->a2dp_stale_wait_++;
+    }
     return false;
   }
+  this->a2dp_stale_wait_ = 0;
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "esp_a2d_source_init failed: %s", esp_err_to_name(err));
     return false;
