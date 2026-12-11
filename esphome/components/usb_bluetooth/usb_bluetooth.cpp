@@ -30,8 +30,6 @@
 #include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
 #endif
 
-extern "C" void hcd_bdma_debug_dump(void);  // TEST ONLY
-
 namespace esphome::usb_bluetooth {
 
 ESPHOME_LOG_TAG(TAG, "usb_bluetooth");

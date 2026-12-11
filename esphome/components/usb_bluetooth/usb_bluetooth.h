@@ -28,6 +28,8 @@
 struct esp_bluedroid_hci_driver_callbacks;
 #endif
 
+extern "C" void hcd_bdma_debug_dump(void);  // TEST ONLY
+
 namespace esphome::usb_bluetooth {
 
 #ifdef USE_USB_BLUETOOTH_SPEAKER
