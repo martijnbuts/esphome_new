@@ -30,6 +30,8 @@
 #include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
 #endif
 
+extern "C" void hcd_bdma_debug_dump(void);  // TEST ONLY
+
 namespace esphome::usb_bluetooth {
 
 ESPHOME_LOG_TAG(TAG, "usb_bluetooth");
@@ -527,6 +529,7 @@ void USBBluetooth::send_command_(uint16_t opcode, const uint8_t *params, size_t 
              static_cast<unsigned>(this->fragment_), static_cast<unsigned>(this->fragment_count_),
              this->command_busy_.load() ? 1 : 0, this->command_queued_ ? 1 : 0,
              static_cast<unsigned>(this->get_trq_in_use()), static_cast<unsigned>(this->event_len_));
+    hcd_bdma_debug_dump();
     this->finish_probe_(false);
   });
   // The controller's event can arrive before the host library reports the control transfer done: it reports
