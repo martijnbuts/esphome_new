@@ -194,6 +194,8 @@ class USBBluetooth final : public usb_host::USBClient {
   // Bluedroid's HCI task: answer a command while there is no dongle
   void answer_without_controller_(uint16_t opcode);
   void answer_disconnect_(uint16_t handle);
+  void track_link_(const uint8_t *event, size_t len);
+  void close_links_();
 #endif
   // Main loop.
   void send_command_(uint16_t opcode, const uint8_t *params, size_t len);
@@ -234,6 +236,11 @@ class USBBluetooth final : public usb_host::USBClient {
   mutable std::atomic<bool> send_blocked_{false};
   // Bluedroid was running on this dongle when it went away: bring esp32_ble back once it is ready again
   bool restart_host_{false};
+  // A new dongle waits with its probe until Bluedroid of the last one is down
+  bool probe_waiting_{false};
+  // Open Classic and LE link handles, NO_LINK when free
+  static constexpr uint16_t NO_LINK = 0xFFFF;
+  uint16_t links_[8]{NO_LINK, NO_LINK, NO_LINK, NO_LINK, NO_LINK, NO_LINK, NO_LINK, NO_LINK};
 #endif
 #ifdef USE_USB_BLUETOOTH_A2DP
   // Main loop, every second: set up Classic Bluetooth when esp32_ble becomes active, then keep the speaker connected
