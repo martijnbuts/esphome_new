@@ -234,6 +234,8 @@ typedef struct {
     uint16_t dbg_ss;                // TEST ONLY: microframe the start split completed in
     uint16_t dbg_last;              // TEST ONLY: microframe of the last split result
     uint8_t dbg_maxgap;             // TEST ONLY: largest gap between results in this transaction
+    uint8_t dbg_n;                  // TEST ONLY: results recorded in dbg_offs
+    uint8_t dbg_offs[16];           // TEST ONLY: microframe offset of each result after the start split
 } bdma_t;
 #endif // HCD_BUFFER_DMA
 
@@ -352,6 +354,8 @@ static bool s_port_inited[HCD_NUM_PORTS] = {0};
 static port_t *s_dbg_port = NULL;  // TEST ONLY
 static volatile uint32_t s_dbg_cnt[8];  // TEST ONLY: periodic split events
 static volatile uint32_t s_dbg_ny[16];
+static volatile uint8_t s_fail_log[8][17]; static volatile uint32_t s_fail_log_n;  // TEST ONLY
+static volatile uint32_t s_ok_log_n; static volatile uint8_t s_ok_log[4][17];  // TEST ONLY
 static volatile uint32_t s_ss_uf[8], s_fail_ss[8], s_ok_gap[8], s_fail_gap[8], s_ok_span[16], s_fail_span[16];  // TEST ONLY  // TEST ONLY: NYETs before a periodic IN split completed
 
 // ------------------------------------------------- Forward Declare ---------------------------------------------------
@@ -1641,6 +1645,7 @@ static usb_dwc_hal_chan_event_t bd_decode_intr(pipe_t *pipe)
     if (split) {
         const uint32_t dbg_now = bd_frnum(pipe->port);  // TEST ONLY
         if (periodic && bd->csplit) {
+            if (bd->dbg_n < 16) bd->dbg_offs[bd->dbg_n++] = (dbg_now - bd->dbg_ss) & 0xFF;
             uint32_t gap = (dbg_now - bd->dbg_last) & 0x3FFF;
             if (gap > bd->dbg_maxgap) bd->dbg_maxgap = gap > 255 ? 255 : gap;
             bd->dbg_last = dbg_now;
@@ -1651,6 +1656,7 @@ static usb_dwc_hal_chan_event_t bd_decode_intr(pipe_t *pipe)
                     bd->dbg_ss = dbg_now;
                     bd->dbg_last = dbg_now;
                     bd->dbg_maxgap = 0;
+                    bd->dbg_n = 0;
                     s_ss_uf[dbg_now & 7]++;
                 }
                 // The translator took the start split: ask for the result
@@ -1670,6 +1676,11 @@ static usb_dwc_hal_chan_event_t bd_decode_intr(pipe_t *pipe)
                 s_dbg_cnt[5]++;  // TEST ONLY
                 s_fail_gap[bd->dbg_maxgap < 7 ? bd->dbg_maxgap : 7]++;
                 s_fail_ss[bd->dbg_ss & 7]++;
+                if (s_fail_log_n < 8) {
+                    s_fail_log[s_fail_log_n][0] = bd->dbg_n;
+                    for (int k = 0; k < 16; k++) s_fail_log[s_fail_log_n][k + 1] = bd->dbg_offs[k];
+                    s_fail_log_n++;
+                }
                 { uint32_t span = (dbg_now - bd->dbg_ss) & 0x3FFF; s_fail_span[span < 15 ? span : 15]++; }
                 bd->csplit = 0;
                 bd->nyets = 0;
@@ -1698,6 +1709,11 @@ static usb_dwc_hal_chan_event_t bd_decode_intr(pipe_t *pipe)
                 s_dbg_cnt[6]++;
                 s_dbg_ny[bd->nyets < 15 ? bd->nyets : 15]++;
                 s_ok_gap[bd->dbg_maxgap < 7 ? bd->dbg_maxgap : 7]++;
+                if (s_ok_log_n < 4) {
+                    s_ok_log[s_ok_log_n][0] = bd->dbg_n;
+                    for (int k = 0; k < 16; k++) s_ok_log[s_ok_log_n][k + 1] = bd->dbg_offs[k];
+                    s_ok_log_n++;
+                }
                 { uint32_t span = (dbg_now - bd->dbg_ss) & 0x3FFF; s_ok_span[span < 15 ? span : 15]++; }
             }
             bd->csplit = 0;
@@ -4386,6 +4402,13 @@ void hcd_bdma_debug_dump(void)
     ESP_LOGE("HCDDBG", "max gap fail   " F8, H8(s_fail_gap));
     ESP_LOGE("HCDDBG", "span ok 0-7    " F8 " | 8-15 " F8, H8(s_ok_span), H8((s_ok_span + 8)));
     ESP_LOGE("HCDDBG", "span fail 0-7  " F8 " | 8-15 " F8, H8(s_fail_span), H8((s_fail_span + 8)));
+#define L16(a) a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16]
+    for (uint32_t k = 0; k < s_fail_log_n && k < 8; k++) {
+        ESP_LOGE("HCDDBG", "fail %"PRIu32" n=%u offs %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u", k, s_fail_log[k][0], L16(s_fail_log[k]));
+    }
+    for (uint32_t k = 0; k < s_ok_log_n && k < 4; k++) {
+        ESP_LOGE("HCDDBG", "ok %"PRIu32" n=%u offs %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u", k, s_ok_log[k][0], L16(s_ok_log[k]));
+    }
     ESP_LOGE("HCDDBG", "wait 0x%04"PRIx32" sof %"PRIu32" ena %"PRIu32" frnum %"PRIu32" ttclears %d bdma %d", wait, sof_on, ena, fr, ntt, port->bdma);
     pipe_t *pipe;
     for (int l = 0; l < 2; l++) {
