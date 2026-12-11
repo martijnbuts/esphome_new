@@ -235,6 +235,7 @@ class USBBluetooth final : public usb_host::USBClient {
   void a2dp_poll_();
   void a2dp_poll_step_();
   bool a2dp_setup_();
+  void take_host_down_();
   void count_a2dp_failure_();
 #ifdef USE_USB_BLUETOOTH_PAUSE_BLE_SCAN
   void pause_ble_scan_(bool pause);
@@ -256,6 +257,8 @@ class USBBluetooth final : public usb_host::USBClient {
   std::atomic<uint8_t> a2dp_failures_{0};
   // Classic Bluetooth set up for the current run of Bluedroid; cleared when Bluetooth stops
   bool a2dp_up_{false};
+  bool host_down_pending_{false};  // Bluedroid waits to be taken down until A2DP has deinitialised
+  std::atomic<bool> a2dp_deinit_done_{false};
 #ifdef USE_USB_BLUETOOTH_SPEAKER_BUTTONS
   bool avrc_filter_pending_{false};
 #endif

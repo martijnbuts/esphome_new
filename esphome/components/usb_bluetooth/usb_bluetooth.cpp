@@ -36,6 +36,11 @@ ESPHOME_LOG_TAG(TAG, "usb_bluetooth");
 
 static constexpr uint32_t COMMAND_TIMEOUT_ID = 0;
 static constexpr uint32_t COMMAND_TIMEOUT_MS = 3000;
+#ifdef USE_USB_BLUETOOTH_A2DP
+// Waits for the A2DP deinitialisation before Bluedroid is taken down (id 1 is A2DP_POLL_ID)
+static constexpr uint32_t A2DP_DEINIT_TIMEOUT_ID = 2;
+static constexpr uint32_t A2DP_DEINIT_TIMEOUT_MS = 3000;
+#endif
 
 static constexpr uint8_t HCI_CLASS = 0xE0;
 // An HCI command is a class request to the device on endpoint 0
@@ -424,17 +429,27 @@ void USBBluetooth::on_disconnected() {
     this->restart_host_ = true;
 #ifdef USE_USB_BLUETOOTH_A2DP
     // The A2DP and AVRCP APIs keep their own "initialised" flags across a Bluedroid restart, and refuse to
-    // initialise again (ESP_ERR_INVALID_STATE) unless they were deinitialised while Bluedroid still ran
+    // initialise again (ESP_ERR_INVALID_STATE) unless their deinitialisation finished while Bluedroid still ran.
+    // Bluedroid is taken down once A2DP reports it, or after a time-out.
     if (this->a2dp_up_) {
+      this->a2dp_up_ = false;
+      this->a2dp_deinit_done_.store(false, std::memory_order_release);
+      this->host_down_pending_ = true;
       esp_a2d_source_deinit();
 #ifdef USE_USB_BLUETOOTH_SPEAKER_BUTTONS
       esp_avrc_tg_deinit();
 #endif
       esp_avrc_ct_deinit();
-      this->a2dp_up_ = false;
+      this->set_timeout(A2DP_DEINIT_TIMEOUT_ID, A2DP_DEINIT_TIMEOUT_MS, [this]() {
+        ESP_LOGW(TAG, "A2DP did not finish deinitialising; stopping Bluedroid anyway");
+        this->take_host_down_();
+      });
+    } else {
+      esp32_ble::global_ble->disable();
     }
-#endif
+#else
     esp32_ble::global_ble->disable();
+#endif
   }
 #endif
   usb_host::USBClient::on_disconnected();
@@ -553,6 +568,10 @@ void USBBluetooth::send_command_(uint16_t opcode, const uint8_t *params, size_t 
 
 void USBBluetooth::loop() {
   bool work = this->process_usb_events_();
+#ifdef USE_USB_BLUETOOTH_A2DP
+  if (this->host_down_pending_ && this->a2dp_deinit_done_.load(std::memory_order_acquire))
+    this->take_host_down_();
+#endif
   // After process_usb_events_(): a stop caused by removing the dongle is then already a disconnect
   if (this->events_stopped_.exchange(false, std::memory_order_acq_rel) && this->intf_ != 0xFF &&
       this->step_ != ProbeStep::PROBE_STEP_FAILED) {
@@ -735,6 +754,9 @@ void USBBluetooth::finish_probe_(bool ok) {
 #ifdef USE_USB_BLUETOOTH_BLUEDROID
     if (this->restart_host_) {
       this->restart_host_ = false;
+#ifdef USE_USB_BLUETOOTH_A2DP
+      this->take_host_down_();  // the dongle came back before A2DP finished deinitialising
+#endif
       esp32_ble::global_ble->enable();
     }
 #endif
@@ -851,11 +873,24 @@ void USBBluetooth::a2dp_fill_(int16_t *frames, size_t count) {
   }
 }
 
+void USBBluetooth::take_host_down_() {
+  if (!this->host_down_pending_)
+    return;
+  this->host_down_pending_ = false;
+  this->cancel_timeout(A2DP_DEINIT_TIMEOUT_ID);
+  esp32_ble::global_ble->disable();
+}
+
 // Bluedroid's BTC task: only records what happened, the main loop acts on it
 static void a2dp_event(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param) {
   if (g_a2dp == nullptr)
     return;
-  if (event == ESP_A2D_CONNECTION_STATE_EVT) {
+  if (event == ESP_A2D_PROF_STATE_EVT) {
+    if (param->a2d_prof_stat.init_state == ESP_A2D_DEINIT_SUCCESS) {
+      g_a2dp->a2dp_deinit_done_.store(true, std::memory_order_release);
+      g_a2dp->enable_loop_soon_any_context();
+    }
+  } else if (event == ESP_A2D_CONNECTION_STATE_EVT) {
     g_a2dp->a2dp_connection_(param->conn_stat.state, param->conn_stat.remote_bda);
   } else if (event == ESP_A2D_MEDIA_CTRL_ACK_EVT) {
     g_a2dp->a2dp_media_ack_(param->media_ctrl_stat.cmd, param->media_ctrl_stat.status);
