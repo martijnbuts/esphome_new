@@ -256,6 +256,9 @@ class USBBluetooth final : public usb_host::USBClient {
   std::atomic<uint8_t> a2dp_failures_{0};
   // Classic Bluetooth set up for the current run of Bluedroid; cleared when Bluetooth stops
   bool a2dp_up_{false};
+#ifdef USE_USB_BLUETOOTH_SPEAKER_BUTTONS
+  bool avrc_filter_pending_{false};
+#endif
   std::atomic<A2dpState> a2dp_state_{A2DP_IDLE};
   uint8_t a2dp_peer_[6]{};
   uint32_t a2dp_last_try_{0};

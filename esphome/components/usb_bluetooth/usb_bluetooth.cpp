@@ -1208,13 +1208,11 @@ bool USBBluetooth::a2dp_setup_() {
   // The target side receives the speaker's buttons; every pass-through command Bluedroid allows is accepted
   esp_avrc_tg_register_callback(avrc_tg_event);
   err = esp_avrc_tg_init();
-  esp_avrc_psth_bit_mask_t commands{};
-  if (err == ESP_OK)
-    err = esp_avrc_tg_get_psth_cmd_filter(ESP_AVRC_PSTH_FILTER_ALLOWED_CMD, &commands);
-  if (err == ESP_OK)
-    err = esp_avrc_tg_set_psth_cmd_filter(ESP_AVRC_PSTH_FILTER_SUPPORTED_CMD, &commands);
   if (err != ESP_OK) {
     ESP_LOGW(TAG, "AVRCP target not set up, the speaker's buttons are not received: %s", esp_err_to_name(err));
+  } else {
+    // Bluedroid initialises the target on its own task, so the command filter is set once that has happened
+    this->avrc_filter_pending_ = true;
   }
 #endif
   esp_a2d_register_callback(a2dp_event);
@@ -1344,6 +1342,21 @@ void USBBluetooth::a2dp_poll_step_() {
     this->a2dp_last_try_ = 0;
     return;
   }
+#ifdef USE_USB_BLUETOOTH_SPEAKER_BUTTONS
+  if (this->avrc_filter_pending_) {
+    // Every pass-through command Bluedroid allows is accepted
+    esp_avrc_psth_bit_mask_t commands{};
+    esp_err_t err = esp_avrc_tg_get_psth_cmd_filter(ESP_AVRC_PSTH_FILTER_ALLOWED_CMD, &commands);
+    if (err != ESP_ERR_INVALID_STATE) {  // ESP_ERR_INVALID_STATE: the target is not initialised yet
+      this->avrc_filter_pending_ = false;
+      if (err == ESP_OK)
+        err = esp_avrc_tg_set_psth_cmd_filter(ESP_AVRC_PSTH_FILTER_SUPPORTED_CMD, &commands);
+      if (err != ESP_OK) {
+        ESP_LOGW(TAG, "AVRCP target not set up, the speaker's buttons are not received: %s", esp_err_to_name(err));
+      }
+    }
+  }
+#endif
   const uint32_t now = millis();
   bool wanted = false;
 #ifdef USE_USB_BLUETOOTH_SPEAKER
