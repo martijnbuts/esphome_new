@@ -1259,6 +1259,12 @@ bool USBBluetooth::a2dp_setup_() {
   esp_a2d_register_callback(a2dp_event);
   esp_a2d_source_register_data_callback(a2dp_data);
   err = esp_a2d_source_init();
+  if (err == ESP_ERR_INVALID_STATE) {
+    // Still initialised from before a Bluedroid restart whose deinit did not finish: deinitialise, retry next time
+    ESP_LOGD(TAG, "A2DP still initialised from the last Bluedroid session; deinitialising");
+    esp_a2d_source_deinit();
+    return false;
+  }
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "esp_a2d_source_init failed: %s", esp_err_to_name(err));
     return false;
