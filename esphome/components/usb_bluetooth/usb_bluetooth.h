@@ -193,6 +193,7 @@ class USBBluetooth final : public usb_host::USBClient {
   void send_done_();
   // Bluedroid's HCI task: answer a command while there is no dongle
   void answer_without_controller_(uint16_t opcode);
+  void answer_disconnect_(uint16_t handle);
 #endif
   // Main loop.
   void send_command_(uint16_t opcode, const uint8_t *params, size_t len);
