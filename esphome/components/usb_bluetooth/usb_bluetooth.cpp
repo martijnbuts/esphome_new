@@ -376,7 +376,7 @@ void USBBluetooth::on_connected() {
     return;
   }
 #ifdef USE_USB_BLUETOOTH_BLUEDROID
-  if (g_bluedroid_dongle == this) {
+  if (g_bluedroid_dongle == this && false) {  // TEST ONLY: no ACL IN reads (bulk IN splits) on this dongle
     this->acl_len_ = 0;
     if (!this->read_acl_(generation)) {
       this->finish_probe_(false);
