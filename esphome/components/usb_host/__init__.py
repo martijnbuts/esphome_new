@@ -326,7 +326,7 @@ async def to_code(config: ConfigType) -> None:
         add_idf_component(
             name="espressif/usb",
             repo="https://github.com/martijnbuts/esphome_new.git",
-            ref="edf621ea309edc78750c5ffe457cf9747843b999",
+            ref="063fcbd63d19ea95c9da1e52762be172044a46c8",
             path="host/usb",
         )
     set_idf_sdkconfig_default("CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE", 1024)
