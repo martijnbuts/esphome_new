@@ -360,6 +360,9 @@ static volatile uint32_t s_isr_n, s_isr_max, s_sof_n, s_sof_max, s_sof_gap_max, 
 static volatile uint64_t s_isr_cyc, s_sof_cyc;
 // TEST ONLY: channel handling per transfer type (0 ctrl, 1 isoc, 2 bulk, 3 intr) and pipe callbacks
 static volatile uint32_t s_chan_n[4], s_chan_max[4], s_cb_max, s_chan_loop_max;
+// TEST ONLY: isochronous channel interrupt by part: 0 decode, 1 done, 2 exec, 3 parse, 4 fill; count of completions
+static volatile uint32_t s_iso_max[5], s_iso_cplt;
+#define ISO_T(i, t) do { const uint32_t _d = esp_cpu_get_cycle_count() - (t); if (_d > s_iso_max[i]) s_iso_max[i] = _d; } while (0)
 static volatile uint32_t s_dbg_ny[16];
 static volatile uint8_t s_fail_log[8][17]; static volatile uint32_t s_fail_log_n;  // TEST ONLY
 static volatile uint32_t s_ok_log_n; static volatile uint8_t s_ok_log[4][17];  // TEST ONLY
@@ -1924,9 +1927,18 @@ static hcd_pipe_event_t _chan_event_hdlr(pipe_t *pipe, usb_dwc_hal_chan_t *chan_
         }
         pipe->last_event = HCD_PIPE_EVENT_URB_DONE;
         event = pipe->last_event;
+        const bool iso_t = pipe->ep_char.type == USB_DWC_XFER_TYPE_ISOCHRONOUS;  // TEST ONLY
+        if (iso_t) {
+            s_iso_cplt++;
+        }
+        uint32_t seg_t = esp_cpu_get_cycle_count();
         // Mark the buffer as done
         int stop_idx = _chan_get_qtd_idx(pipe);
         _buffer_done(pipe, stop_idx, pipe->last_event, false);
+        if (iso_t) {
+            ISO_T(1, seg_t);
+        }
+        seg_t = esp_cpu_get_cycle_count();
 #if HCD_BUFFER_DMA
         // In Buffer DMA mode a transfer that completes while a halt is pending also completes the halt (it moved
         // bytes, which a canceled transfer would drop)
@@ -1939,12 +1951,23 @@ static hcd_pipe_event_t _chan_event_hdlr(pipe_t *pipe, usb_dwc_hal_chan_t *chan_
             // If the next buffer is filled and ready to execute, execute it
             _buffer_exec(pipe);
         }
+        if (iso_t) {
+            ISO_T(2, seg_t);
+        }
+        seg_t = esp_cpu_get_cycle_count();
         // Handle the previously done buffer
         _buffer_parse(pipe);
+        if (iso_t) {
+            ISO_T(3, seg_t);
+        }
+        seg_t = esp_cpu_get_cycle_count();
         // Check to see if we can fill another buffer. But we only want to fill if there is still a valid device
         if (_buffer_can_fill(pipe) && pipe->port->flags.conn_dev_ena) {
             // Now that we've parsed a buffer, see if another URB can be filled in its place
             _buffer_fill(pipe);
+        }
+        if (iso_t) {
+            ISO_T(4, seg_t);
         }
         if (halting) {
             pipe->state = HCD_PIPE_STATE_HALTED;
@@ -2004,7 +2027,11 @@ static hcd_pipe_event_t _intr_hdlr_chan(pipe_t *pipe, usb_dwc_hal_chan_t *chan_o
     usb_dwc_hal_chan_event_t chan_event;
 #if HCD_BUFFER_DMA
     if (pipe->port->bdma) {
+        const uint32_t dec_t = esp_cpu_get_cycle_count();  // TEST ONLY
         chan_event = bd_decode_intr(pipe);
+        if (pipe->ep_char.type == USB_DWC_XFER_TYPE_ISOCHRONOUS) {
+            ISO_T(0, dec_t);
+        }
     } else
 #endif
     {
@@ -4467,6 +4494,12 @@ void hcd_bdma_debug_counters(void)
     }
     s_chan_loop_max = 0;
     s_cb_max = 0;
+    ESP_LOGE("HCDCNT", "isoc max us: decode %"PRIu32" done %"PRIu32" exec %"PRIu32" parse %"PRIu32" fill %"PRIu32" | completions %"PRIu32,
+             s_iso_max[0] / mhz, s_iso_max[1] / mhz, s_iso_max[2] / mhz, s_iso_max[3] / mhz, s_iso_max[4] / mhz, s_iso_cplt);
+    for (int i = 0; i < 5; i++) {
+        s_iso_max[i] = 0;
+    }
+    s_iso_cplt = 0;
 }
 
 // TEST ONLY: print the Buffer DMA state of every pipe
