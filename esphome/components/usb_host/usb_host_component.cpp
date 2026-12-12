@@ -17,7 +17,7 @@ static constexpr int HCD_PORT_CMD_POWER_ON = 0;
 esp_err_t __real_hcd_port_command(void *port_hdl, int command);
 
 esp_err_t __wrap_hcd_port_command(void *port_hdl, int command) {
-  // usb_host_install() leaves peripheral_map at 0, so the only root port is 0: the high-speed USB-DWC
+  // Root port 0 is the high-speed USB-DWC, also with dual_port; its power on also runs for port 1
   if (command == HCD_PORT_CMD_POWER_ON)
     usb_dwc_ll_hcfg_set_fsls_supp_only(USB_DWC_LL_GET_HW(0));
   return __real_hcd_port_command(port_hdl, command);
@@ -47,6 +47,10 @@ void USBHost::setup() {
   // Swap the two full-speed PHYs: the full-speed controller takes GPIO24/25, and the USB JTAG unit moves to GPIO26/27
   usb_wrap_ll_phy_select(&USB_WRAP, 0);
   config.peripheral_map = BIT1;
+#endif
+#ifdef USE_USB_HOST_DUAL_PORT
+  // Both controllers: root port 0 is the high-speed one, root port 1 the full-speed one
+  config.peripheral_map = BIT0 | BIT1;
 #endif
 
   if (usb_host_install(&config) != ESP_OK) {
