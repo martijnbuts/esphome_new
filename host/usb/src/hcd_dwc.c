@@ -2184,6 +2184,24 @@ static void intr_hdlr_main(void *arg)
     }
 #endif
     usb_dwc_hal_port_event_t hal_port_evt = usb_dwc_hal_decode_intr(port->hal);
+#if HCD_BUFFER_DMA
+    // Start the channels due in the next microframe before the channel events, which can take longer than a
+    // microframe when several channels are pending
+    if (sof) {
+        const uint32_t sof_start = esp_cpu_get_cycle_count();  // TEST ONLY
+        bd_sof(port, &yield);
+        const uint32_t sof_end = esp_cpu_get_cycle_count();
+        const uint32_t sof_d = sof_end - sof_start;
+        s_sof_n++;
+        s_sof_cyc += sof_d;
+        if (sof_d > s_sof_max) s_sof_max = sof_d;
+        if (s_sof_last != 0) {
+            const uint32_t gap = sof_start - s_sof_last;
+            if (gap > s_sof_gap_max) s_sof_gap_max = gap;
+        }
+        s_sof_last = sof_start;
+    }
+#endif
     if (hal_port_evt == USB_DWC_HAL_PORT_EVENT_CHAN) {
         // Channel event. Cycle through each pending channel
         usb_dwc_hal_chan_t *chan_obj = usb_dwc_hal_get_chan_pending_intr(port->hal);
@@ -2227,20 +2245,6 @@ static void intr_hdlr_main(void *arg)
         }
     }
 #if HCD_BUFFER_DMA
-    if (sof) {
-        const uint32_t sof_start = esp_cpu_get_cycle_count();  // TEST ONLY
-        bd_sof(port, &yield);
-        const uint32_t sof_end = esp_cpu_get_cycle_count();
-        const uint32_t sof_d = sof_end - sof_start;
-        s_sof_n++;
-        s_sof_cyc += sof_d;
-        if (sof_d > s_sof_max) s_sof_max = sof_d;
-        if (s_sof_last != 0) {
-            const uint32_t gap = sof_start - s_sof_last;
-            if (gap > s_sof_gap_max) s_sof_gap_max = gap;
-        }
-        s_sof_last = sof_start;
-    }
     if (port->tt_clears_notify) {
         // Tell the hub driver it has Clear_TT_Buffer requests to send. No port event is pending, so it finds none.
         port->tt_clears_notify = false;
