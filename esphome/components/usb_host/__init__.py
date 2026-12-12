@@ -318,18 +318,19 @@ async def register_usb_client(config: ConfigType) -> MockObj:
     return var
 
 
+# TEST ONLY: esp-usb copy with the split transaction patches. usb_audio takes usb_host_uac from the same
+# commit, whose manifest points espressif/usb at ../../../usb in that checkout.
+ESP_USB_REPO = "https://github.com/martijnbuts/esphome_new.git"
+ESP_USB_REF = "bd76e204b29b0cc1d2afd355bf5a88aaba08a042"
+
+
 async def to_code(config: ConfigType) -> None:
     # IDF 6.0 moved USB host to an external component
     if idf_version() >= cv.Version(6, 0, 0):
         # TEST ONLY: 1.6.1 with split transactions from PyDevices/omnipython-builds (patches/usb 0001 and 0003,
         # MIT, Brad Barnett) and espressif/esp-usb#688
         add_idf_component(
-            name="espressif/usb",
-            repo="https://github.com/martijnbuts/esphome_new.git",
-            ref="bd76e204b29b0cc1d2afd355bf5a88aaba08a042",
-            path="host/usb",
-            # usb_host_uac (usb_audio) requires espressif/usb from the registry; use this copy there too
-            override=True,
+            name="espressif/usb", repo=ESP_USB_REPO, ref=ESP_USB_REF, path="host/usb"
         )
     set_idf_sdkconfig_default("CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE", 1024)
     if config.get(CONF_ENABLE_HUBS):

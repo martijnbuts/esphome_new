@@ -1094,13 +1094,8 @@ def add_idf_component(
     repo: str | None = None,
     ref: str | None = None,
     path: str | None = None,
-    override: bool = False,
 ):
-    """Add an esp-idf component to the project.
-
-    With override, the manifest also replaces every other requirement of this component (for
-    example a registry dependency of another managed component) with this source.
-    """
+    """Add an esp-idf component to the project."""
     if not repo and not ref and not path:
         raise ValueError("Requires at least one of repo, ref or path")
     components_registry = CORE.data[KEY_ESP32][KEY_COMPONENTS]
@@ -1116,7 +1111,6 @@ def add_idf_component(
         KEY_REPO: repo,
         KEY_REF: ref,
         KEY_PATH: path,
-        "override": override,
     }
 
 
@@ -4392,8 +4386,6 @@ def _write_idf_component_yml():
             if component[KEY_PATH]:
                 dependency["path"] = component[KEY_PATH]
             dependencies[name] = dependency
-            if component.get("override") and manifest_overrides_supported():
-                overridden[name] = name
 
     manifest: dict[str, Any] = {"dependencies": dependencies}
     if overridden:

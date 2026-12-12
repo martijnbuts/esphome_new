@@ -130,7 +130,16 @@ def stream_info(config: ConfigType) -> MockObj:
 
 async def to_code(config: ConfigType) -> None:
     # Keep in sync with esphome/idf_component.yml. usb_host adds espressif/usb on IDF 6.0 and later.
-    esp32.add_idf_component(name="espressif/usb_host_uac", ref="1.5.0")
+    if esp32.idf_version() >= cv.Version(6, 0, 0):
+        # TEST ONLY: same commit as usb_host, so both use the patched espressif/usb
+        esp32.add_idf_component(
+            name="espressif/usb_host_uac",
+            repo=usb_host.ESP_USB_REPO,
+            ref=usb_host.ESP_USB_REF,
+            path="host/class/uac/usb_host_uac",
+        )
+    else:
+        esp32.add_idf_component(name="espressif/usb_host_uac", ref="1.5.0")
     # 18 ms of transfers in flight instead of the driver's 9 ms, so a late transfer completion does not leave the bus
     # idle while the ring buffer still holds audio.
     esp32.set_idf_sdkconfig_default("CONFIG_UAC_NUM_ISOC_URBS", 6)
