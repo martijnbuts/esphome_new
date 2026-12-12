@@ -358,6 +358,8 @@ static volatile uint32_t s_dbg_cnt[8];  // TEST ONLY: periodic split events
 // TEST ONLY: interrupt handler timing in CPU cycles, since the last hcd_bdma_debug_counters() call
 static volatile uint32_t s_isr_n, s_isr_max, s_sof_n, s_sof_max, s_sof_gap_max, s_sof_last;
 static volatile uint64_t s_isr_cyc, s_sof_cyc;
+// TEST ONLY: channel handling per transfer type (0 ctrl, 1 isoc, 2 bulk, 3 intr) and pipe callbacks
+static volatile uint32_t s_chan_n[4], s_chan_max[4], s_cb_max, s_chan_loop_max;
 static volatile uint32_t s_dbg_ny[16];
 static volatile uint8_t s_fail_log[8][17]; static volatile uint32_t s_fail_log_n;  // TEST ONLY
 static volatile uint32_t s_ok_log_n; static volatile uint8_t s_ok_log[4][17];  // TEST ONLY
@@ -2143,17 +2145,32 @@ static void intr_hdlr_main(void *arg)
     if (hal_port_evt == USB_DWC_HAL_PORT_EVENT_CHAN) {
         // Channel event. Cycle through each pending channel
         usb_dwc_hal_chan_t *chan_obj = usb_dwc_hal_get_chan_pending_intr(port->hal);
+        const uint32_t loop_start = esp_cpu_get_cycle_count();  // TEST ONLY
         while (chan_obj != NULL) {
             pipe_t *pipe = (pipe_t *)usb_dwc_hal_chan_get_context(chan_obj);
+            const uint32_t ch_start = esp_cpu_get_cycle_count();  // TEST ONLY
             hcd_pipe_event_t event = _intr_hdlr_chan(pipe, chan_obj, &yield);
+            {   // TEST ONLY
+                const uint32_t d = esp_cpu_get_cycle_count() - ch_start;
+                const unsigned t = pipe->ep_char.type & 3;
+                s_chan_n[t]++;
+                if (d > s_chan_max[t]) s_chan_max[t] = d;
+            }
             // Run callback if a pipe event has occurred and the pipe also has a callback
             if (event != HCD_PIPE_EVENT_NONE && pipe->callback != NULL) {
                 HCD_EXIT_CRITICAL_ISR();
+                const uint32_t cb_start = esp_cpu_get_cycle_count();  // TEST ONLY
                 yield |= pipe->callback((hcd_pipe_handle_t)pipe, event, pipe->callback_arg, true);
+                const uint32_t cb_d = esp_cpu_get_cycle_count() - cb_start;
+                if (cb_d > s_cb_max) s_cb_max = cb_d;
                 HCD_ENTER_CRITICAL_ISR();
             }
             // Check for more channels with pending interrupts. Returns NULL if there are no more
             chan_obj = usb_dwc_hal_get_chan_pending_intr(port->hal);
+        }
+        {   // TEST ONLY
+            const uint32_t d = esp_cpu_get_cycle_count() - loop_start;
+            if (d > s_chan_loop_max) s_chan_loop_max = d;
         }
     } else if (hal_port_evt != USB_DWC_HAL_PORT_EVENT_NONE) {  // Port event
         hcd_port_event_t port_event = _intr_hdlr_hprt(port, hal_port_evt, &yield);
@@ -4441,6 +4458,15 @@ void hcd_bdma_debug_counters(void)
     ESP_LOGE("HCDCNT", "in_cplt %"PRIu32" other %"PRIu32" nyet_giveup %"PRIu32" | isr n %"PRIu32" max %"PRIu32" us load %"PRIu32".%"PRIu32" %% | sof n %"PRIu32" avg %"PRIu32" max %"PRIu32" us gap max %"PRIu32" us",
              s_dbg_cnt[6], s_dbg_cnt[7], s_dbg_cnt[5], isr_n, isr_max / mhz, load_permille / 10, load_permille % 10,
              sof_n, sof_n ? (uint32_t)(sof_cyc / sof_n / mhz) : 0, sof_max / mhz, gap_max / mhz);
+    ESP_LOGE("HCDCNT", "chan n/max us: ctrl %"PRIu32"/%"PRIu32" isoc %"PRIu32"/%"PRIu32" bulk %"PRIu32"/%"PRIu32" intr %"PRIu32"/%"PRIu32" | loop max %"PRIu32" | callback max %"PRIu32,
+             s_chan_n[0], s_chan_max[0] / mhz, s_chan_n[1], s_chan_max[1] / mhz, s_chan_n[2], s_chan_max[2] / mhz,
+             s_chan_n[3], s_chan_max[3] / mhz, s_chan_loop_max / mhz, s_cb_max / mhz);
+    for (int i = 0; i < 4; i++) {
+        s_chan_n[i] = 0;
+        s_chan_max[i] = 0;
+    }
+    s_chan_loop_max = 0;
+    s_cb_max = 0;
 }
 
 // TEST ONLY: print the Buffer DMA state of every pipe
