@@ -153,6 +153,18 @@ DEFINE_CRIT_SECTION_LOCK_STATIC(hcd_lock);
 #define HCD_BUFFER_DMA                              0
 #endif
 
+/*
+ * In Buffer DMA mode the controller never reads the transfer descriptor list: the CPU reads each QTD, programs the
+ * channel with its buffer and writes the status back. The list then needs no cache sync, which costs tens of
+ * microseconds per call in the interrupt (512 bytes for an isochronous list, several times per completed transfer).
+ * The data buffers are still synced.
+ */
+#if HCD_BUFFER_DMA
+#define BD_LIST_SYNC(pipe)  (!(pipe)->port->bdma)
+#else
+#define BD_LIST_SYNC(pipe)  (true)
+#endif
+
 // ------------------------------------------------------ Types --------------------------------------------------------
 
 typedef struct pipe_obj pipe_t;
@@ -1069,8 +1081,7 @@ static inline void bd_qtd_writeback(pipe_t *pipe, usb_dwc_ll_dma_qtd_t *qtd, uin
     val &= ~(BD_QTD_SIZE_MASK | BD_QTD_STATUS_MASK | BD_QTD_ACTIVE);
     val |= (rem_len & BD_QTD_SIZE_MASK) | (status << BD_QTD_STATUS_SHIFT);
     qtd->buffer_status_val = val;
-    // The HCD reads the list from memory when it parses the buffer
-    CACHE_SYNC_XFER_DESCRIPTOR_LIST_C2M(pipe->bdma.buffer);
+    // No cache sync: in Buffer DMA mode only the CPU reads and writes the list (see BD_LIST_SYNC)
 }
 
 static inline void bd_wait(pipe_t *pipe)
@@ -3947,7 +3958,9 @@ static void IRAM_ATTR _buffer_fill(pipe_t *pipe)
     }
     }
     // Sync transfer descriptor list to memory
-    CACHE_SYNC_XFER_DESCRIPTOR_LIST_C2M(buffer_to_fill);
+    if (BD_LIST_SYNC(pipe)) {
+        CACHE_SYNC_XFER_DESCRIPTOR_LIST_C2M(buffer_to_fill);
+    }
     buffer_to_fill->urb = urb;
     urb->hcd_var = URB_HCD_STATE_INFLIGHT;
     // Update multi buffer flags
@@ -4198,7 +4211,9 @@ static void _buffer_parse(pipe_t *pipe)
     int mps = pipe->ep_char.mps;
 
     // Sync transfer descriptor list to cache
-    CACHE_SYNC_XFER_DESCRIPTOR_LIST_M2C(buffer_to_parse);
+    if (BD_LIST_SYNC(pipe)) {
+        CACHE_SYNC_XFER_DESCRIPTOR_LIST_M2C(buffer_to_parse);
+    }
 
     // Parsing the buffer will update the buffer's corresponding URB
     if (buffer_to_parse->status_flags.pipe_event == HCD_PIPE_EVENT_URB_DONE) {
