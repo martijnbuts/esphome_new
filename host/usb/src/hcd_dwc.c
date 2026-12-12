@@ -17,6 +17,9 @@
 #include <inttypes.h>
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_cpu.h"
+#include "esp_timer.h"
+#include "esp_rom_sys.h"
 #include "esp_memory_utils.h"
 
 #include "hal/usb_dwc_hal.h"
@@ -353,6 +356,9 @@ struct port_obj {
 static bool s_port_inited[HCD_NUM_PORTS] = {0};
 static port_t *s_dbg_port = NULL;  // TEST ONLY
 static volatile uint32_t s_dbg_cnt[8];  // TEST ONLY: periodic split events
+// TEST ONLY: interrupt handler timing in CPU cycles, since the last hcd_bdma_debug_counters() call
+static volatile uint32_t s_isr_n, s_isr_max, s_sof_n, s_sof_max, s_sof_gap_max, s_sof_last;
+static volatile uint64_t s_isr_cyc, s_sof_cyc;
 static volatile uint32_t s_dbg_ny[16];
 static volatile uint8_t s_fail_log[8][17]; static volatile uint32_t s_fail_log_n;  // TEST ONLY
 static volatile uint32_t s_ok_log_n; static volatile uint8_t s_ok_log[4][17];  // TEST ONLY
@@ -2122,6 +2128,7 @@ static void bd_sof(port_t *port, bool *yield)
  */
 static void intr_hdlr_main(void *arg)
 {
+    const uint32_t isr_start = esp_cpu_get_cycle_count();  // TEST ONLY
     port_t *port = (port_t *) arg;
     bool yield = false;
 
@@ -2163,7 +2170,18 @@ static void intr_hdlr_main(void *arg)
     }
 #if HCD_BUFFER_DMA
     if (sof) {
+        const uint32_t sof_start = esp_cpu_get_cycle_count();  // TEST ONLY
         bd_sof(port, &yield);
+        const uint32_t sof_end = esp_cpu_get_cycle_count();
+        const uint32_t sof_d = sof_end - sof_start;
+        s_sof_n++;
+        s_sof_cyc += sof_d;
+        if (sof_d > s_sof_max) s_sof_max = sof_d;
+        if (s_sof_last != 0) {
+            const uint32_t gap = sof_start - s_sof_last;
+            if (gap > s_sof_gap_max) s_sof_gap_max = gap;
+        }
+        s_sof_last = sof_start;
     }
     if (port->tt_clears_notify) {
         // Tell the hub driver it has Clear_TT_Buffer requests to send. No port event is pending, so it finds none.
@@ -2177,6 +2195,12 @@ static void intr_hdlr_main(void *arg)
 #endif
     HCD_EXIT_CRITICAL_ISR();
 
+    {   // TEST ONLY
+        const uint32_t isr_d = esp_cpu_get_cycle_count() - isr_start;
+        s_isr_n++;
+        s_isr_cyc += isr_d;
+        if (isr_d > s_isr_max) s_isr_max = isr_d;
+    }
     if (yield) {
         portYIELD_FROM_ISR();
     }
@@ -4405,7 +4429,19 @@ esp_err_t hcd_urb_abort(urb_t *urb)
 // TEST ONLY: one line with the periodic split counters, cheap enough to log during an OTA upload
 void hcd_bdma_debug_counters(void)
 {
-    ESP_LOGE("HCDCNT", "in_cplt %"PRIu32" other %"PRIu32" nyet_giveup %"PRIu32, s_dbg_cnt[6], s_dbg_cnt[7], s_dbg_cnt[5]);
+    static int64_t last_us;
+    const int64_t now_us = esp_timer_get_time();
+    const uint32_t mhz = esp_rom_get_cpu_ticks_per_us();
+    // Snapshot and reset the timing counters; a race with the interrupt only skews one sample
+    const uint32_t isr_n = s_isr_n, isr_max = s_isr_max, sof_n = s_sof_n, sof_max = s_sof_max, gap_max = s_sof_gap_max;
+    const uint64_t isr_cyc = s_isr_cyc, sof_cyc = s_sof_cyc;
+    s_isr_n = 0; s_isr_max = 0; s_sof_n = 0; s_sof_max = 0; s_sof_gap_max = 0; s_isr_cyc = 0; s_sof_cyc = 0;
+    const int64_t wall_us = last_us ? now_us - last_us : 0;
+    last_us = now_us;
+    const uint32_t load_permille = wall_us > 0 ? (uint32_t)(isr_cyc / mhz * 1000 / (uint64_t)wall_us) : 0;
+    ESP_LOGE("HCDCNT", "in_cplt %"PRIu32" other %"PRIu32" nyet_giveup %"PRIu32" | isr n %"PRIu32" max %"PRIu32" us load %"PRIu32".%"PRIu32" %% | sof n %"PRIu32" avg %"PRIu32" max %"PRIu32" us gap max %"PRIu32" us",
+             s_dbg_cnt[6], s_dbg_cnt[7], s_dbg_cnt[5], isr_n, isr_max / mhz, load_permille / 10, load_permille % 10,
+             sof_n, sof_n ? (uint32_t)(sof_cyc / sof_n / mhz) : 0, sof_max / mhz, gap_max / mhz);
 }
 
 // TEST ONLY: print the Buffer DMA state of every pipe
