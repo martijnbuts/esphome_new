@@ -4402,6 +4402,12 @@ esp_err_t hcd_urb_abort(urb_t *urb)
     return ESP_OK;
 }
 
+// TEST ONLY: one line with the periodic split counters, cheap enough to log during an OTA upload
+void hcd_bdma_debug_counters(void)
+{
+    ESP_LOGE("HCDCNT", "in_cplt %"PRIu32" other %"PRIu32" nyet_giveup %"PRIu32, s_dbg_cnt[6], s_dbg_cnt[7], s_dbg_cnt[5]);
+}
+
 // TEST ONLY: print the Buffer DMA state of every pipe
 void hcd_bdma_debug_dump(void)
 {
