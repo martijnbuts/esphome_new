@@ -1,10 +1,11 @@
-# TEST ONLY: the HCD and the USB-DWC HAL in IRAM, so split transactions are re-armed without flash cache misses
-[mapping:usb_hcd_iram_test]
+# TEST ONLY: the whole USB host library and the USB-DWC HAL in internal RAM (code and constant data), so the USB
+# interrupt can be allocated with ESP_INTR_FLAG_IRAM and keeps running while flash is written
+[mapping:usb_host_iram_test]
 archive: libespressif__usb.a
 entries:
-    hcd_dwc (noflash_text)
+    * (noflash)
 
 [mapping:usb_hal_iram_test]
 archive: libesp_hal_usb.a
 entries:
-    usb_dwc_hal (noflash_text)
+    usb_dwc_hal (noflash)
