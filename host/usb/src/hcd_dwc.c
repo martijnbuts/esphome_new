@@ -374,6 +374,9 @@ static volatile uint64_t s_isr_cyc, s_sof_cyc;
 static volatile uint32_t s_chan_n[4], s_chan_max[4], s_cb_max, s_chan_loop_max;
 // TEST ONLY: isochronous channel interrupt by part: 0 decode, 1 done, 2 exec, 3 parse, 4 fill; count of completions
 static volatile uint32_t s_iso_max[5], s_iso_cplt;
+// TEST ONLY: longest critical section in hcd_urb_enqueue (task context), which holds the interrupt off
+static volatile uint32_t s_enq_crit_max;
+static volatile int s_isr_core = -1;
 #define ISO_T(i, t) do { const uint32_t _d = esp_cpu_get_cycle_count() - (t); if (_d > s_iso_max[i]) s_iso_max[i] = _d; } while (0)
 static volatile uint32_t s_dbg_ny[16];
 static volatile uint8_t s_fail_log[8][17]; static volatile uint32_t s_fail_log_n;  // TEST ONLY
@@ -2168,6 +2171,7 @@ static void bd_sof(port_t *port, bool *yield)
 static void intr_hdlr_main(void *arg)
 {
     const uint32_t isr_start = esp_cpu_get_cycle_count();  // TEST ONLY
+    s_isr_core = esp_cpu_get_core_id();
     port_t *port = (port_t *) arg;
     bool yield = false;
 
@@ -4385,6 +4389,7 @@ esp_err_t hcd_urb_enqueue(hcd_pipe_handle_t pipe_hdl, urb_t *urb)
     CACHE_SYNC_DATA_BUFFER_C2M(pipe, urb);
 
     HCD_ENTER_CRITICAL();
+    const uint32_t crit_t = esp_cpu_get_cycle_count();  // TEST ONLY
     bool submit_urb;
     // Check that pipe and port are in the correct state to receive URBs
     HCD_CHECK_FROM_CRIT(_check_port_pipe_state(pipe, &submit_urb), ESP_ERR_INVALID_STATE);
@@ -4414,6 +4419,10 @@ esp_err_t hcd_urb_enqueue(hcd_pipe_handle_t pipe_hdl, urb_t *urb)
         pipe->port->num_pipes_idle--;
         pipe->port->num_pipes_queued++;
         pipe->cs_flags.has_urb = 1;
+    }
+    {   // TEST ONLY
+        const uint32_t d = esp_cpu_get_cycle_count() - crit_t;
+        if (d > s_enq_crit_max) s_enq_crit_max = d;
     }
     HCD_EXIT_CRITICAL();
     return ESP_OK;
@@ -4511,6 +4520,8 @@ void hcd_bdma_debug_counters(void)
     s_cb_max = 0;
     ESP_LOGE("HCDCNT", "isoc max us: decode %"PRIu32" done %"PRIu32" exec %"PRIu32" parse %"PRIu32" fill %"PRIu32" | completions %"PRIu32,
              s_iso_max[0] / mhz, s_iso_max[1] / mhz, s_iso_max[2] / mhz, s_iso_max[3] / mhz, s_iso_max[4] / mhz, s_iso_cplt);
+    ESP_LOGE("HCDCNT", "enqueue critical section max %"PRIu32" us, interrupt on core %d", s_enq_crit_max / mhz, s_isr_core);
+    s_enq_crit_max = 0;
     for (int i = 0; i < 5; i++) {
         s_iso_max[i] = 0;
     }
