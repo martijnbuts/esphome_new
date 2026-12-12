@@ -112,6 +112,10 @@ class USBBluetooth final : public usb_host::USBClient {
   void a2dp_fill_(int16_t *frames, size_t count);
   // Bluedroid's BTC task
   void a2dp_connection_(int state, const uint8_t *address);
+  void a2dp_deinit_done_event_() {
+    this->a2dp_deinit_done_.store(true, std::memory_order_release);
+    this->enable_loop_soon_any_context();
+  }
   void a2dp_media_ack_(int cmd, int status);
   void speaker_name_(const uint8_t *address, const char *name);
   void found_speaker_(const uint8_t *address, uint32_t cod, const char *name, int8_t rssi);
@@ -189,6 +193,9 @@ class USBBluetooth final : public usb_host::USBClient {
   void send_done_();
   // Bluedroid's HCI task: answer a command while there is no dongle
   void answer_without_controller_(uint16_t opcode);
+  void answer_disconnect_(uint16_t handle);
+  void track_link_(const uint8_t *event, size_t len);
+  void close_links_();
 #endif
   // Main loop.
   void send_command_(uint16_t opcode, const uint8_t *params, size_t len);
@@ -229,12 +236,18 @@ class USBBluetooth final : public usb_host::USBClient {
   mutable std::atomic<bool> send_blocked_{false};
   // Bluedroid was running on this dongle when it went away: bring esp32_ble back once it is ready again
   bool restart_host_{false};
+  // A new dongle waits with its probe until Bluedroid of the last one is down
+  bool probe_waiting_{false};
+  // Open Classic and LE link handles, NO_LINK when free
+  static constexpr uint16_t NO_LINK = 0xFFFF;
+  uint16_t links_[8]{NO_LINK, NO_LINK, NO_LINK, NO_LINK, NO_LINK, NO_LINK, NO_LINK, NO_LINK};
 #endif
 #ifdef USE_USB_BLUETOOTH_A2DP
   // Main loop, every second: set up Classic Bluetooth when esp32_ble becomes active, then keep the speaker connected
   void a2dp_poll_();
   void a2dp_poll_step_();
   bool a2dp_setup_();
+  void take_host_down_();
   void count_a2dp_failure_();
 #ifdef USE_USB_BLUETOOTH_PAUSE_BLE_SCAN
   void pause_ble_scan_(bool pause);
@@ -256,6 +269,12 @@ class USBBluetooth final : public usb_host::USBClient {
   std::atomic<uint8_t> a2dp_failures_{0};
   // Classic Bluetooth set up for the current run of Bluedroid; cleared when Bluetooth stops
   bool a2dp_up_{false};
+  uint8_t a2dp_stale_wait_{0};     // polls spent waiting for a stale A2DP session to deinitialise
+  bool host_down_pending_{false};  // Bluedroid waits to be taken down until A2DP has deinitialised
+  std::atomic<bool> a2dp_deinit_done_{false};
+#ifdef USE_USB_BLUETOOTH_SPEAKER_BUTTONS
+  bool avrc_filter_pending_{false};
+#endif
   std::atomic<A2dpState> a2dp_state_{A2DP_IDLE};
   uint8_t a2dp_peer_[6]{};
   uint32_t a2dp_last_try_{0};
