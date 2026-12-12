@@ -282,7 +282,8 @@ class USBBluetooth final : public usb_host::USBClient {
 #endif
   std::atomic<A2dpState> a2dp_state_{A2DP_IDLE};
   uint8_t a2dp_peer_[6]{};
-  uint32_t a2dp_last_try_{0};
+  // millis() when the last connection attempt started or failed, 0 for none; Bluedroid's task writes the failure
+  std::atomic<uint32_t> a2dp_last_try_{0};
   // When audio was last wanted, so the stream is suspended a while after it stops
   uint32_t a2dp_last_wanted_{0};
   // The volume asked for, and the gain on the samples for a speaker without absolute volume

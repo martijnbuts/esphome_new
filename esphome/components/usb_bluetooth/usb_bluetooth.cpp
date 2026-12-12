@@ -1239,7 +1239,7 @@ void USBBluetooth::set_a2dp_peer(const uint8_t *address) {
   uint8_t previous[6];
   memcpy(previous, this->a2dp_peer_, sizeof(previous));
   memcpy(this->a2dp_peer_, address, sizeof(this->a2dp_peer_));
-  this->a2dp_last_try_ = 0;
+  this->a2dp_last_try_.store(0, std::memory_order_release);
   this->a2dp_failures_.store(0, std::memory_order_release);
   ESP_LOGI(TAG, "Speaker set to %02X:%02X:%02X:%02X:%02X:%02X", address[0], address[1], address[2], address[3],
            address[4], address[5]);
@@ -1452,6 +1452,10 @@ void USBBluetooth::count_a2dp_failure_() {
   uint8_t failures = this->a2dp_failures_.load(std::memory_order_acquire);
   if (failures < A2DP_MAX_FAILURES)
     this->a2dp_failures_.store(++failures, std::memory_order_release);
+  // The wait before the next attempt counts from here, not from the start of this attempt, which can take
+  // several seconds before it fails
+  const uint32_t now = millis();
+  this->a2dp_last_try_.store(now == 0 ? 1 : now, std::memory_order_release);
   ESP_LOGI(TAG, "Speaker not reachable; next try in %" PRIu32 " s", a2dp_retry_ms(failures) / 1000);
 }
 
@@ -1511,7 +1515,7 @@ void USBBluetooth::a2dp_poll_step_() {
   }
   if (!this->a2dp_up_) {
     this->a2dp_up_ = this->a2dp_setup_();
-    this->a2dp_last_try_ = 0;
+    this->a2dp_last_try_.store(0, std::memory_order_release);
     return;
   }
 #ifdef USE_USB_BLUETOOTH_SPEAKER_BUTTONS
@@ -1540,11 +1544,11 @@ void USBBluetooth::a2dp_poll_step_() {
   // A connection attempt during a search fails, as the radio is busy with the search
   const bool may_connect = !this->scanning() && memcmp(this->a2dp_peer_, NO_PEER, sizeof(this->a2dp_peer_)) != 0;
   const A2dpState state = this->a2dp_state_.load(std::memory_order_acquire);
-  const A2dpStep step = a2dp_step(state, wanted, may_connect, now, this->a2dp_last_try_, this->a2dp_last_wanted_,
-                                  this->a2dp_failures_.load(std::memory_order_acquire));
+  const A2dpStep step = a2dp_step(state, wanted, may_connect, now, this->a2dp_last_try_.load(std::memory_order_acquire),
+                                  this->a2dp_last_wanted_, this->a2dp_failures_.load(std::memory_order_acquire));
   switch (step.action) {
     case A2dpAction::A2DP_ACTION_CONNECT:
-      this->a2dp_last_try_ = now == 0 ? 1 : now;
+      this->a2dp_last_try_.store(now == 0 ? 1 : now, std::memory_order_release);
       if (esp_a2d_source_connect(this->a2dp_peer_) != ESP_OK)
         return;
       break;
