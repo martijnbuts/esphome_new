@@ -486,6 +486,8 @@ void USBBluetooth::on_disconnected() {
   this->cancel_timeout(COMMAND_TIMEOUT_ID);
   this->pending_opcode_.store(0, std::memory_order_release);
   this->complete_ready_.store(false, std::memory_order_release);
+  this->command_queued_ = false;
+  this->command_busy_.store(false, std::memory_order_release);
   this->step_ = ProbeStep::PROBE_STEP_IDLE;
   this->download_ = nullptr;
   memset(this->address_, 0, sizeof(this->address_));
@@ -635,24 +637,39 @@ void USBBluetooth::send_command_(uint16_t opcode, const uint8_t *params, size_t 
   this->command_[2] = static_cast<uint8_t>(len);
   this->command_.insert(this->command_.end(), params, params + len);
   this->pending_opcode_.store(opcode, std::memory_order_release);
-  // A device-recipient class request: wIndex is 0 (Bluetooth Core, USB transport)
-  const bool sent = this->control_transfer(
-      HCI_COMMAND_REQUEST_TYPE, 0, 0, 0,
-      [opcode](const usb_host::TransferStatus &status) {
-        if (!status.success) {
-          ESP_LOGW(TAG, "HCI command 0x%04X not taken (status %u)", opcode, status.error_code);
-        }
-      },
-      this->command_);
-  if (!sent) {
-    ESP_LOGE(TAG, "HCI command 0x%04X not submitted", opcode);
-    this->finish_probe_(false);
-    return;
-  }
   this->set_timeout(COMMAND_TIMEOUT_ID, COMMAND_TIMEOUT_MS, [this]() {
     ESP_LOGE(TAG, "No answer to HCI command 0x%04X", this->pending_opcode_.load(std::memory_order_acquire));
     this->finish_probe_(false);
   });
+  // The controller's event can arrive before the host library reports the control transfer done: it reports
+  // transfers on endpoint 0 from its own task, which waits out hub port resets while devices enumerate. Each
+  // transfer holds a slot until then, so the next command waits for the previous one.
+  if (this->command_busy_.load(std::memory_order_acquire)) {
+    this->command_queued_ = true;
+    return;
+  }
+  this->submit_command_();
+}
+
+void USBBluetooth::submit_command_() {
+  const uint16_t opcode = this->pending_opcode_.load(std::memory_order_acquire);
+  this->command_busy_.store(true, std::memory_order_release);
+  // A device-recipient class request: wIndex is 0 (Bluetooth Core, USB transport)
+  const bool sent = this->control_transfer(
+      HCI_COMMAND_REQUEST_TYPE, 0, 0, 0,
+      [this, opcode](const usb_host::TransferStatus &status) {
+        if (!status.success) {
+          ESP_LOGW(TAG, "HCI command 0x%04X not taken (status %u)", opcode, status.error_code);
+        }
+        this->command_busy_.store(false, std::memory_order_release);
+        this->enable_loop_soon_any_context();
+      },
+      this->command_);
+  if (!sent) {
+    this->command_busy_.store(false, std::memory_order_release);
+    ESP_LOGE(TAG, "HCI command 0x%04X not submitted", opcode);
+    this->finish_probe_(false);
+  }
 }
 
 void USBBluetooth::loop() {
@@ -668,6 +685,10 @@ void USBBluetooth::loop() {
   if (this->host_down_pending_ && this->a2dp_deinit_done_.load(std::memory_order_acquire))
     this->take_host_down_();
 #endif
+  if (this->command_queued_ && !this->command_busy_.load(std::memory_order_acquire)) {
+    this->command_queued_ = false;
+    this->submit_command_();
+  }
   // After process_usb_events_(): a stop caused by removing the dongle is then already a disconnect
   if (this->events_stopped_.exchange(false, std::memory_order_acq_rel) && this->intf_ != 0xFF &&
       this->step_ != ProbeStep::PROBE_STEP_FAILED) {
@@ -842,6 +863,7 @@ void USBBluetooth::next_fragment_() {
 
 void USBBluetooth::finish_probe_(bool ok) {
   this->cancel_timeout(COMMAND_TIMEOUT_ID);
+  this->command_queued_ = false;
   this->pending_opcode_.store(0, std::memory_order_release);
   this->download_ = nullptr;
   this->step_ = ok ? ProbeStep::PROBE_STEP_READY : ProbeStep::PROBE_STEP_FAILED;
