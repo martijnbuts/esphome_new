@@ -321,7 +321,7 @@ async def register_usb_client(config: ConfigType) -> MockObj:
 # TEST ONLY: esp-usb copy with the split transaction patches. usb_audio takes usb_host_uac from the same
 # commit, whose manifest points espressif/usb at ../../../usb in that checkout.
 ESP_USB_REPO = "https://github.com/martijnbuts/esphome_new.git"
-ESP_USB_REF = "e3aa2375a6610ded97f1d2053cba1d1bbfab2623"
+ESP_USB_REF = "a2efd807a3dc6c4be9419efab9fae65c98670be4"
 
 
 async def to_code(config: ConfigType) -> None:
