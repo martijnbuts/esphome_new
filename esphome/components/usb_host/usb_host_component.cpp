@@ -33,7 +33,7 @@ namespace esphome::usb_host {
 void USBHost::setup() {
   usb_host_config_t config{};
   // TEST ONLY: split transactions are timed by the interrupt handler; run it above the level-1 interrupts
-  config.intr_flags = ESP_INTR_FLAG_LEVEL3;
+  config.intr_flags = ESP_INTR_FLAG_LEVEL3 | ESP_INTR_FLAG_IRAM;  // TEST: keeps running while flash is written
 #ifdef USE_USB_HOST_FIFO_CONFIG
   // Sized in Python from component requests
   config.fifo_settings_custom.rx_fifo_lines = USB_HOST_FIFO_RX_LINES;
