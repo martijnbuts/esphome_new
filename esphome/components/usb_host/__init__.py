@@ -328,6 +328,8 @@ async def to_code(config: ConfigType) -> None:
             repo="https://github.com/martijnbuts/esphome_new.git",
             ref="bd76e204b29b0cc1d2afd355bf5a88aaba08a042",
             path="host/usb",
+            # usb_host_uac (usb_audio) requires espressif/usb from the registry; use this copy there too
+            override=True,
         )
     set_idf_sdkconfig_default("CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE", 1024)
     if config.get(CONF_ENABLE_HUBS):
