@@ -55,6 +55,10 @@
 #include "esphome/core/log.h"
 #include "esphome/core/util.h"
 
+#ifdef USE_WIFI_LONG_RANGE
+#include "esphome/components/esp32_wifi/esp32_wifi.h"
+#endif
+
 namespace esphome::wifi {
 
 ESPHOME_LOG_TAG(TAG, "wifi_esp32");
@@ -374,6 +378,16 @@ bool WiFiComponent::wifi_mode_(optional<bool> sta, optional<bool> ap) {
     ESP_LOGW(TAG, "esp_wifi_set_mode failed: %s", esp_err_to_name(err));
     return false;
   }
+
+#ifdef USE_WIFI_LONG_RANGE
+  // Before the first esp_wifi_start() where possible; a later change misses the first connect attempt
+  if (set_sta && !current_sta) {
+    err = esp32_wifi::enable_long_range();
+    if (err != ESP_OK) {
+      ESP_LOGE(TAG, "Enabling Long Range failed: %s", esp_err_to_name(err));
+    }
+  }
+#endif
 
   if (set_mode != WIFI_MODE_NULL && !s_wifi_started) {
     err = esp_wifi_start();
@@ -1164,7 +1178,8 @@ void WiFiComponent::wifi_process_event_(IDFWiFiEvent *data) {
       return;
     }
     const ExpectedLeave expected = s_expected_disconnect.consume_disconnect(
-        it.bssid, it.reason == WIFI_REASON_ASSOC_LEAVE || it.reason == WIFI_REASON_STA_LEAVING);
+        it.bssid, it.reason == WIFI_REASON_ASSOC_LEAVE || it.reason == WIFI_REASON_STA_LEAVING ||
+                      it.reason == WIFI_REASON_AUTH_LEAVE);
     const bool expected_disconnect = expected != ExpectedLeave::EXPECTED_LEAVE_NONE;
     if (expected_disconnect) {
       ESP_LOGD(TAG, "Expected leave of the previous %s",
