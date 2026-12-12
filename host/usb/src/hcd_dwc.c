@@ -18,7 +18,6 @@
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_cpu.h"
-#include "esp_timer.h"
 #include "esp_rom_sys.h"
 #include "esp_memory_utils.h"
 
@@ -4430,7 +4429,7 @@ esp_err_t hcd_urb_abort(urb_t *urb)
 void hcd_bdma_debug_counters(void)
 {
     static int64_t last_us;
-    const int64_t now_us = esp_timer_get_time();
+    const int64_t now_us = (int64_t)xTaskGetTickCount() * portTICK_PERIOD_MS * 1000;
     const uint32_t mhz = esp_rom_get_cpu_ticks_per_us();
     // Snapshot and reset the timing counters; a race with the interrupt only skews one sample
     const uint32_t isr_n = s_isr_n, isr_max = s_isr_max, sof_n = s_sof_n, sof_max = s_sof_max, gap_max = s_sof_gap_max;
