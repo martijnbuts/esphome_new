@@ -102,7 +102,7 @@ def validate_usb_clients(configs: list[ConfigType]) -> list[ConfigType]:
     return configs
 
 
-def _final_validate(config: ConfigType) -> ConfigType:
+def _final_validate(config: ConfigType) -> None:
     # Any two overlapping clients could otherwise open the same device
     devices = config.get(CONF_DEVICES) or []
     uarts = fv.full_config.get().get("usb_uart") or []
@@ -139,7 +139,6 @@ def _final_validate(config: ConfigType) -> ConfigType:
             CONF_JTAG_PORT,
         )
     _reconcile_fifo()
-    return config
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate
@@ -386,7 +385,7 @@ async def register_usb_client(config: ConfigType) -> MockObj:
 # TEST ONLY: esp-usb copy with the split transaction patches. usb_audio takes usb_host_uac from the same
 # commit, whose manifest points espressif/usb at ../../../usb in that checkout.
 ESP_USB_REPO = "https://github.com/martijnbuts/esphome_new.git"
-ESP_USB_REF = "ffdbaa468430aa57847e13deb8c558e4fd106b81"
+ESP_USB_REF = "5d5ff5dbfec50b07a255f8a169418f84d5b990fe"
 
 
 async def to_code(config: ConfigType) -> None:
