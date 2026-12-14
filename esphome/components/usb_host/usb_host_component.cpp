@@ -27,6 +27,10 @@ esp_err_t __wrap_hcd_port_command(void *port_hdl, int command) {
 #endif
 #ifdef USE_USB_HOST_JTAG_PORT
 #include "hal/usb_wrap_ll.h"
+#include "driver/gpio.h"
+#endif
+#ifdef USE_USB_HOST_DUAL_PORT
+#include "soc/usb_dwc_struct.h"
 #endif
 
 #include "esp_intr_alloc.h"
@@ -62,6 +66,12 @@ void USBHost::setup() {
     this->mark_failed();
     return;
   }
+#ifdef USE_USB_HOST_JTAG_PORT
+  // ESP-IDF raises the pad drive only on GPIO26/27, the full-speed PHY's own pads; after the swap the controller
+  // drives GPIO24/25 (approach from p1ngb4ck/esphome-usb-host ee4828b)
+  gpio_set_drive_capability(GPIO_NUM_24, GPIO_DRIVE_CAP_3);
+  gpio_set_drive_capability(GPIO_NUM_25, GPIO_DRIVE_CAP_3);
+#endif
 #ifdef USE_USB_HOST_LIB_TASK
   xTaskCreate(USBHost::lib_task_fn, "usb_lib", USB_TASK_STACK_SIZE, this, USB_TASK_PRIORITY, &this->lib_task_handle_);
   if (this->lib_task_handle_ == nullptr) {
@@ -85,8 +95,31 @@ void USBHost::lib_task_fn(void *arg) {
 }
 #endif
 
+#if defined(USE_USB_HOST_FULL_SPEED_ONLY) || defined(USE_USB_HOST_DUAL_PORT)
+void USBHost::dump_config() {
+  ESP_LOGCONFIG(TAG, "USB Host:");
 #ifdef USE_USB_HOST_FULL_SPEED_ONLY
-void USBHost::dump_config() { ESP_LOGCONFIG(TAG, "USB Host:\n  Full speed only: YES"); }
+  ESP_LOGCONFIG(TAG, "  Full speed only: YES");
+#endif
+#ifdef USE_USB_HOST_DUAL_PORT
+  // TEST ONLY: hardware configuration of both controllers as the registers report it, and the FIFO split in use
+  usb_dwc_dev_t *const hws[2] = {&USB_DWC_HS, &USB_DWC_FS};
+  for (int i = 0; i < 2; i++) {
+    usb_dwc_dev_t *hw = hws[i];
+    ESP_LOGCONFIG(
+        TAG,
+        "  Port %d: snpsid 0x%08" PRIX32 " hwcfg1-4 0x%08" PRIX32 " 0x%08" PRIX32 " 0x%08" PRIX32 " 0x%08" PRIX32 "\n"
+        "    channels %u, hs phy %u, fs phy %u, arch %u, dfifo %u words, nptxq %u, ptxq %u\n"
+        "    rx %u, nptx %u at %u, ptx %u at %u, dma %u",
+        i, hw->gsnpsid_reg.val, hw->ghwcfg1_reg.val, hw->ghwcfg2_reg.val, hw->ghwcfg3_reg.val, hw->ghwcfg4_reg.val,
+        (unsigned) hw->ghwcfg2_reg.numhstchnl + 1, (unsigned) hw->ghwcfg2_reg.hsphytype,
+        (unsigned) hw->ghwcfg2_reg.fsphytype, (unsigned) hw->ghwcfg2_reg.otgarch, (unsigned) hw->ghwcfg3_reg.dfifodepth,
+        (unsigned) hw->ghwcfg2_reg.nptxqdepth, (unsigned) hw->ghwcfg2_reg.ptxqdepth, (unsigned) hw->grxfsiz_reg.rxfdep,
+        (unsigned) hw->gnptxfsiz_reg.nptxfdep, (unsigned) hw->gnptxfsiz_reg.nptxfstaddr,
+        (unsigned) hw->hptxfsiz_reg.ptxfsize, (unsigned) hw->hptxfsiz_reg.ptxfstaddr, (unsigned) hw->gahbcfg_reg.dmaen);
+  }
+#endif
+}
 #endif
 
 void USBHost::loop() {
