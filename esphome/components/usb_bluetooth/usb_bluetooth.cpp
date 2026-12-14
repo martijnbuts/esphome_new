@@ -128,6 +128,10 @@ void USBBluetooth::hci_send(const uint8_t *h4, uint16_t len) {
     this->send_done_();
   };
   if (h4[0] == H4_COMMAND) {
+    // TEST ONLY: trace link control commands (OGF 1: connect, accept, link key reply, authenticate, encrypt)
+    if (len >= 4 && (h4[2] >> 2) == 0x01) {
+      ESP_LOGD(TAG, "HCI cmd 0x%04X len %u", encode_uint16(h4[2], h4[1]), h4[3]);
+    }
     // Bluedroid sends one command at a time from its HCI task: one buffer, reserved once, holds it
     this->hci_command_.assign(h4 + 1, h4 + len);
     sent = this->control_transfer(HCI_COMMAND_REQUEST_TYPE, 0, 0, 0, done, this->hci_command_);
@@ -242,8 +246,15 @@ void USBBluetooth::to_host_(uint8_t *h4, size_t len) {
   const auto *host = this->host_;
   if (host == nullptr || !this->host_attached_.load(std::memory_order_acquire))
     return;
-  if (h4[0] == H4_EVENT)
+  if (h4[0] == H4_EVENT) {
     this->track_link_(h4 + 1, len - 1);
+    // TEST ONLY: trace connection and security events (connect, disconnect, auth, encryption, link key, SSP)
+    const uint8_t code = h4[1];
+    if (len >= 4 && ((code >= 0x03 && code <= 0x09) || (code >= 0x16 && code <= 0x18) || (code >= 0x30 && code <= 0x36))) {
+      ESP_LOGD(TAG, "HCI evt 0x%02X len %u: %02X %02X %02X %02X", code, h4[2], h4[3], len > 4 ? h4[4] : 0,
+               len > 5 ? h4[5] : 0, len > 6 ? h4[6] : 0);
+    }
+  }
   host->notify_host_recv(h4, static_cast<uint16_t>(len));
 }
 
