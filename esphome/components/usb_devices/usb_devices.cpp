@@ -18,7 +18,10 @@ namespace esphome::usb_devices {
 // The USB controllers usb_host runs on, by index: the first, or the full-speed one when jtag_port moves it to the
 // connector. A second entry for a host on both controllers of the ESP32-P4 goes here.
 static constexpr uint8_t HOST_CONTROLLERS[] = {
-#ifdef USE_USB_HOST_JTAG_PORT
+#if defined(USE_USB_HOST_DUAL_PORT)
+    0,
+    1,
+#elif defined(USE_USB_HOST_JTAG_PORT)
     1,
 #else
     0,
