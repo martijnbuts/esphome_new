@@ -25,6 +25,13 @@ namespace esphome::usb_devices {
 static constexpr size_t USB_DEVICES_MAX_DEVICES = 16;
 static constexpr size_t USB_DEVICES_NAME_SIZE = 64;
 
+/// A name from the configuration for a device, by vendor and product ID
+struct ConfiguredName {
+  uint16_t vid;
+  uint16_t pid;
+  const char *name;
+};
+
 struct USBDeviceEntry {
   // Kept open, without claiming an interface, so the library reports DEV_GONE when the device disappears. Null for
   // a hub: the library never reports a hub's arrival or removal to clients, so hubs are found by rescans and their
@@ -45,6 +52,8 @@ struct USBDeviceEntry {
 /// the class clients (usb_uart, usb_bluetooth, ...), and never claims an interface.
 class USBDevices final : public PollingComponent {
  public:
+  void init_names(size_t count) { this->names_.init(count); }
+  void add_name(uint16_t vid, uint16_t pid, const char *name) { this->names_.push_back({vid, pid, name}); }
   void setup() override;
   void loop() override;
   void update() override;  // fallback rescan, in case an event was missed
@@ -68,12 +77,14 @@ class USBDevices final : public PollingComponent {
   void insert_sorted_(const USBDeviceEntry &entry);
   int find_address_(uint8_t address) const;
   int find_handle_(usb_device_handle_t handle) const;
+  const char *find_name_(uint16_t vid, uint16_t pid) const;
   void publish_();
 #ifdef USE_TEXT_SENSOR
   void publish_host_channels_();
 #endif
 
   usb_host_client_handle_t client_{nullptr};
+  FixedVector<ConfiguredName> names_;
   // Sorted: devices first, hubs last, each group by address
   std::array<USBDeviceEntry, USB_DEVICES_MAX_DEVICES> devices_;
   // Filled by the event callback, handled at the end of the same loop() call

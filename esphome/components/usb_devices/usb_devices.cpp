@@ -165,8 +165,34 @@ static void read_name(USBDeviceEntry &entry, const usb_device_info_t &info) {
   if (pos > 0 && product[0] != '\0' && pos + 1 < sizeof(entry.name))
     entry.name[pos++] = ' ';
   snprintf(entry.name + pos, sizeof(entry.name) - pos, "%s", product);
-  if (entry.name[0] == '\0')
-    snprintf(entry.name, sizeof(entry.name), "%s", entry.is_hub() ? "USB Hub" : "Unknown device");
+}
+
+// Name for a device without manufacturer and product strings, from what it does; checked in this order, so a webcam
+// with a microphone is a camera
+struct FallbackName {
+  uint8_t bit;
+  const char *name;
+};
+static constexpr FallbackName FALLBACK_NAMES[] = {
+    {CLASS_BIT_HUB, "USB Hub"},
+    {CLASS_BIT_VIDEO, "USB camera"},
+    {CLASS_BIT_MASS_STORAGE, "USB drive"},
+    {CLASS_BIT_WIRELESS, "Bluetooth adapter"},
+    {CLASS_BIT_KEYBOARD, "USB keyboard"},
+    {CLASS_BIT_MOUSE, "USB mouse"},
+    {CLASS_BIT_SERIAL, "USB serial adapter"},
+    {CLASS_BIT_AUDIO, "USB audio device"},
+    {CLASS_BIT_PRINTER, "USB printer"},
+};
+
+static void fallback_name(USBDeviceEntry &entry) {
+  for (const auto &f : FALLBACK_NAMES) {
+    if ((entry.class_bits & (1u << f.bit)) != 0) {
+      snprintf(entry.name, sizeof(entry.name), "%s", f.name);
+      return;
+    }
+  }
+  snprintf(entry.name, sizeof(entry.name), "%s", "Unknown device");
 }
 
 static const char *speed_label(uint8_t speed) {
@@ -392,7 +418,17 @@ void USBDevices::add_device_(uint8_t address) {
   entry.address = address;
   entry.speed = static_cast<uint8_t>(info.speed);
   read_classes(entry, dev, cfg);
-  read_name(entry, info);
+  const char *configured = this->find_name_(entry.vid, entry.pid);
+  if (configured != nullptr) {
+    snprintf(entry.name, sizeof(entry.name), "%s", configured);
+  } else {
+    read_name(entry, info);
+    if (entry.name[0] == '\0') {
+      ESP_LOGD(TAG, "%04X:%04X has no name strings (manufacturer index %u, product index %u)", entry.vid, entry.pid,
+               dev->iManufacturer, dev->iProduct);
+      fallback_name(entry);
+    }
+  }
   if (entry.is_hub()) {
     usb_host_device_close(this->client_, handle);
     entry.handle = nullptr;
@@ -400,6 +436,14 @@ void USBDevices::add_device_(uint8_t address) {
 
   ESP_LOGD(TAG, "Device at address %u connected: %04X:%04X", address, entry.vid, entry.pid);
   this->insert_sorted_(entry);
+}
+
+const char *USBDevices::find_name_(uint16_t vid, uint16_t pid) const {
+  for (const auto &n : this->names_) {
+    if (n.vid == vid && n.pid == pid)
+      return n.name;
+  }
+  return nullptr;
 }
 
 void USBDevices::insert_sorted_(const USBDeviceEntry &entry) {
