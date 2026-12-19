@@ -326,6 +326,9 @@ def _validate_dual_port(value: bool) -> bool:
     if not value:
         return value
     only_on_variant(supported=VARIANT_ESP32P4, msg_prefix=CONF_DUAL_PORT)(value)
+    # TEST ONLY: what usb_audio asks for at 48 kHz, 16 bit, stereo, without usb_host_uac (its manifest pulls in the
+    # registry espressif/usb, which replaces the fork)
+    request_periodic_fifo(in_bytes=196, out_bytes=196)
     # The USB Host Library in ESP-IDF 5.5 installs one controller only; espressif/usb (IDF 6.0) runs both
     return require_idf_version(cv.Version(6, 0, 0), CONF_DUAL_PORT)(value)
 
