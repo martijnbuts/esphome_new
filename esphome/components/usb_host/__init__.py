@@ -425,12 +425,8 @@ ESP_USB_REF = "d9a8e6946a05c0b64c7f7abcf0a88b728be0e3e5"
 
 
 async def to_code(config: ConfigType) -> None:
-    # IDF 6.0 moved USB host to an external component
-    if idf_version() >= cv.Version(6, 0, 0):
-        # TEST ONLY: espressif/usb with fifo_settings_custom_port (espressif/esp-usb#704)
-        add_idf_component(
-            name="espressif/usb", repo=ESP_USB_REPO, ref=ESP_USB_REF, path="host/usb"
-        )
+    # TEST ONLY: with IDF 6.0 and later the USB host library comes from the usb component of the esp-usb checkout
+    # that usb_audio takes usb_host_uac from (its manifest uses override_path ../../../usb).
     set_idf_sdkconfig_default("CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE", 1024)
     if config.get(CONF_ENABLE_HUBS):
         add_idf_sdkconfig_option("CONFIG_USB_HOST_HUBS_SUPPORTED", True)
