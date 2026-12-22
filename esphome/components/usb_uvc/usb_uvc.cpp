@@ -206,7 +206,14 @@ bool UVCCamera::open_stream_(uint8_t address) {
   config.advanced.urb_size = 0;
 
   uvc_host_stream_hdl_t stream = nullptr;
-  esp_err_t err = uvc_host_stream_open(&config, STREAM_OPEN_TIMEOUT_MS, &stream);
+  // TEST ONLY: boot ok; cycle 1 fails twice; cycle 2 ok; cycle 3 fails three times
+  static constexpr bool FAIL[] = {false, true, true, false, false, true, true, true};
+  static uint8_t call = 0;
+  esp_err_t err = ESP_ERR_INVALID_RESPONSE;
+  const bool inject = call < sizeof(FAIL) && FAIL[call];
+  call++;
+  if (!inject)
+    err = uvc_host_stream_open(&config, STREAM_OPEN_TIMEOUT_MS, &stream);
   if (err != ESP_OK) {
     this->open_error_.store(err);
     this->state_.store(StreamState::STREAM_STATE_IDLE);
