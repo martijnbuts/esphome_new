@@ -206,7 +206,13 @@ bool UVCCamera::open_stream_(uint8_t address) {
   config.advanced.urb_size = 0;
 
   uvc_host_stream_hdl_t stream = nullptr;
-  esp_err_t err = uvc_host_stream_open(&config, STREAM_OPEN_TIMEOUT_MS, &stream);
+  static int injected = 0;
+  esp_err_t err = ESP_ERR_INVALID_RESPONSE;
+  if (injected++ % 6 >= 2 && injected % 6 != 0) {
+    err = uvc_host_stream_open(&config, STREAM_OPEN_TIMEOUT_MS, &stream);
+  } else {
+    ESP_LOGW(TAG, "TEST: injected open failure %d", injected);
+  }
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "Opening MJPEG %ux%u at %u fps failed: %s", this->width_, this->height_, this->framerate_,
              esp_err_to_name(err));
