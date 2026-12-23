@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "esphome/core/application.h"
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 #include "usb/usb_helpers.h"
@@ -69,6 +70,8 @@ void USBXbox::loop() {
     // Also seen while the controller is being unplugged; the disconnect cancels this
     this->set_timeout(RESTART_READ_ID, RESTART_READ_MS, [this]() { this->restart_read_(); });
   }
+  if (this->halt_cleared_.exchange(false))
+    this->resume_read_();
   if (!had_usb_event)
     this->disable_loop();
 }
@@ -131,6 +134,8 @@ void USBXbox::on_connected() {
     return;
   }
   ESP_LOGI(TAG, "%s controller connected", LOG_STR_ARG(type_name(this->type_)));
+  this->read_failed_.store(false);
+  this->halt_cleared_.store(false);
   this->reading_.store(true);
   this->read_();
   this->start_controller_();
@@ -196,6 +201,7 @@ void USBXbox::read_() {
     if (!this->reading_.load())
       return;
     if (!status.success) {
+      this->read_status_.store(status.error_code);
       this->read_failed_.store(true);
       this->enable_loop_soon_any_context();
       return;
@@ -221,10 +227,34 @@ void USBXbox::read_() {
 void USBXbox::restart_read_() {
   if (!this->reading_.load())
     return;
+  if (this->read_error_log_.allow(App.get_loop_component_start_time())) {
+    ESP_LOGW(TAG, "Reading failed with status %u, trying again", this->read_status_.load());
+  }
   usb_host_endpoint_halt(this->device_handle_, this->in_endpoint_);
   usb_host_endpoint_flush(this->device_handle_, this->in_endpoint_);
+  // The controller has to clear its side of the endpoint too, or every next read fails as well
+  const auto done = [this](const usb_host::TransferStatus &status) {
+    if (!status.success) {
+      this->read_status_.store(status.error_code);
+      this->read_failed_.store(true);
+    } else {
+      this->halt_cleared_.store(true);
+    }
+    this->enable_loop_soon_any_context();
+  };
+  if (!this->control_transfer(USB_BM_REQUEST_TYPE_RECIP_ENDPOINT, USB_B_REQUEST_CLEAR_FEATURE, ENDPOINT_HALT,
+                              this->in_endpoint_, done)) {
+    this->read_failed_.store(true);
+    this->enable_loop_soon_any_context();
+  }
+}
+
+void USBXbox::resume_read_() {
+  if (!this->reading_.load())
+    return;
+  usb_host_endpoint_reset_data_toggle(this->device_handle_, this->in_endpoint_);
   usb_host_endpoint_clear(this->device_handle_, this->in_endpoint_);
-  ESP_LOGW(TAG, "Reading again after an error");
+  ESP_LOGD(TAG, "Reading again");
   this->read_();
 }
 

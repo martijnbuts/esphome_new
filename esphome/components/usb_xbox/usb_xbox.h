@@ -13,6 +13,7 @@
 
 #include "esphome/components/usb_host/usb_host.h"
 #include "esphome/core/automation.h"
+#include "esphome/core/helpers.h"
 #include "xbox_protocol.h"
 
 namespace esphome::usb_xbox {
@@ -64,6 +65,7 @@ class USBXbox final : public usb_host::USBClient {
   void start_controller_();
   void read_();
   void restart_read_();
+  void resume_read_();
   bool send_(std::initializer_list<uint8_t> packet);
   void send_gip_(std::initializer_list<uint8_t> packet);
   void handle_report_(const Report &report);
@@ -83,6 +85,9 @@ class USBXbox final : public usb_host::USBClient {
   uint8_t sequence_{0};
   std::atomic<bool> reading_{false};
   std::atomic<bool> read_failed_{false};
+  std::atomic<bool> halt_cleared_{false};
+  std::atomic<uint8_t> read_status_{0};
+  RateLimiter<60000> read_error_log_;
 
 #ifdef USB_XBOX_ON_BUTTON_PRESS_COUNT
   AutomationList<USB_XBOX_ON_BUTTON_PRESS_COUNT, Button> button_press_;
