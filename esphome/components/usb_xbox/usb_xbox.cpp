@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 #include "usb/usb_helpers.h"
 
@@ -231,16 +232,22 @@ void USBXbox::handle_report_(const Report &report) {
   const uint8_t *data = report.data.data();
   ControllerState state = this->controller_state_;
   if (this->type_ == ControllerType::CONTROLLER_TYPE_XBOX_360) {
-    if (!parse_xbox_360(data, report.length, state))
+    if (!parse_xbox_360(data, report.length, state)) {
+      char hex[format_hex_pretty_size(REPORT_SIZE)];
+      ESP_LOGV(TAG, "Other report: %s", format_hex_pretty_to(hex, data, report.length));
       return;
+    }
   } else {
     // The controller repeats the report of the Xbox button until it is acknowledged
     if (report.length >= 4 && data[0] == GIP_VIRTUAL_KEY && data[1] == (GIP_OPTION_ACKNOWLEDGE | GIP_OPTION_INTERNAL)) {
       this->send_({GIP_ACKNOWLEDGE, GIP_OPTION_INTERNAL, data[2], 0x09, 0x00, GIP_VIRTUAL_KEY, GIP_OPTION_INTERNAL,
                    0x02, 0x00, 0x00, 0x00, 0x00, 0x00});
     }
-    if (!parse_xbox_one(data, report.length, state))
+    if (!parse_xbox_one(data, report.length, state)) {
+      char hex[format_hex_pretty_size(REPORT_SIZE)];
+      ESP_LOGV(TAG, "Other report: %s", format_hex_pretty_to(hex, data, report.length));
       return;
+    }
   }
   this->controller_state_.axes = state.axes;
   this->update_buttons_(state.buttons);
