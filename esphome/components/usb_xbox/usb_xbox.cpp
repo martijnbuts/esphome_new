@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 #include "esphome/core/application.h"
 #include "esphome/core/helpers.h"
@@ -166,6 +167,13 @@ void USBXbox::on_disconnected() {
 
 void USBXbox::start_controller_() {
   if (this->type_ == ControllerType::CONTROLLER_TYPE_XBOX_360) {
+    // Some controllers of other makers finish starting up only after this request; the answer has no use
+    const auto done = [](const usb_host::TransferStatus &status) {
+      ESP_LOGD(TAG, "Start request: status %u, %u bytes", status.error_code, static_cast<unsigned>(status.data_len));
+    };
+    this->control_transfer(
+        USB_BM_REQUEST_TYPE_DIR_IN | USB_BM_REQUEST_TYPE_TYPE_VENDOR | USB_BM_REQUEST_TYPE_RECIP_INTERFACE, 0x01,
+        0x0100, 0, done, std::vector<uint8_t>(20));
     // Light the first quarter of the ring; it blinks until it is set
     this->send_({0x01, 0x03, 0x06});
     return;
@@ -227,7 +235,7 @@ void USBXbox::read_() {
   }
 }
 
-// Tries more each time: only this side after one bad packet, then the endpoint of the controller, then its interface
+// Tries more each time: only this side after one bad packet, then the endpoint of the controller, then the host channel
 void USBXbox::restart_read_() {
   if (!this->reading_.load())
     return;
@@ -249,20 +257,13 @@ void USBXbox::restart_read_() {
     if (status.success) {
       this->halt_cleared_.store(true);
     } else {
-      this->read_status_.store(status.error_code);
+      ESP_LOGD(TAG, "Clearing the endpoint failed, status %u", status.error_code);
       this->read_failed_.store(true);
     }
     this->enable_loop_soon_any_context();
   };
-  bool sent;
-  if (attempt % 2 == 1) {
-    sent = this->control_transfer(USB_BM_REQUEST_TYPE_RECIP_ENDPOINT, USB_B_REQUEST_CLEAR_FEATURE, ENDPOINT_HALT,
-                                  this->in_endpoint_, done);
-  } else {
-    sent = this->control_transfer(USB_BM_REQUEST_TYPE_RECIP_INTERFACE, USB_B_REQUEST_SET_INTERFACE, 0,
-                                  this->interface_number_, done);
-  }
-  if (!sent) {
+  if (!this->control_transfer(USB_BM_REQUEST_TYPE_RECIP_ENDPOINT, USB_B_REQUEST_CLEAR_FEATURE, ENDPOINT_HALT,
+                              this->in_endpoint_, done)) {
     this->read_failed_.store(true);
     this->enable_loop_soon_any_context();
   }
@@ -272,7 +273,7 @@ void USBXbox::resume_read_(bool reset_toggle) {
   if (!this->reading_.load())
     return;
   if (reset_toggle && this->failed_reads_ % 2 == 1) {
-    // The controller started its interface again; do the same here, which also takes a new host channel
+    // Also takes a new host channel
     esp_err_t err = usb_host_interface_release(this->handle_, this->device_handle_, this->interface_number_);
     if (err == ESP_OK)
       err = usb_host_interface_claim(this->handle_, this->device_handle_, this->interface_number_, 0);
