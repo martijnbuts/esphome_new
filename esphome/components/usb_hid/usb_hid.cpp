@@ -282,6 +282,7 @@ void USBHID::handle_keyboard_(const std::array<uint8_t, REPORT_SIZE> &last,
 void USBHID::key_changed_(uint8_t key, uint8_t modifiers, bool pressed) {
   ESP_LOGV(TAG, "Key 0x%02X %s, modifiers 0x%02X", key,
            pressed ? LOG_STR_LITERAL("pressed") : LOG_STR_LITERAL("released"), modifiers);
+  this->key_change_callback_.call(key, modifiers, pressed);
   if (!pressed) {
 #ifdef USB_HID_ON_KEY_RELEASE_COUNT
     this->key_release_.trigger(key, modifiers);
@@ -300,8 +301,11 @@ void USBHID::handle_mouse_(const std::array<uint8_t, REPORT_SIZE> &last,
                            const std::array<uint8_t, REPORT_SIZE> &report) {
   const uint8_t changed = last[0] ^ report[0];
   // A button acts where the pointer was before this report
-  if (changed != 0)
+  if (changed != 0) {
     this->flush_motion_();
+    this->buttons_ = report[0];
+    this->pointer_callback_.call(0, 0, 0, this->buttons_);
+  }
   for (uint8_t bit = 0; bit < 8; bit++) {
     if ((changed & (1U << bit)) == 0)
       continue;
@@ -325,6 +329,8 @@ void USBHID::handle_mouse_(const std::array<uint8_t, REPORT_SIZE> &last,
 }
 
 void USBHID::flush_motion_() {
+  if (this->motion_x_ != 0 || this->motion_y_ != 0 || this->motion_wheel_ != 0)
+    this->pointer_callback_.call(this->motion_x_, this->motion_y_, this->motion_wheel_, this->buttons_);
   if (this->motion_x_ != 0 || this->motion_y_ != 0) {
     ESP_LOGVV(TAG, "Mouse moved %d, %d", this->motion_x_, this->motion_y_);
 #ifdef USB_HID_ON_MOUSE_MOVE_COUNT

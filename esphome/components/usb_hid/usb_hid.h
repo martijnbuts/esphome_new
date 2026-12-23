@@ -15,6 +15,7 @@
 #include "esphome/components/key_provider/key_provider.h"
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
+#include "esphome/core/helpers.h"
 #include "esphome/core/static_task.h"
 
 #include "usb/hid_host.h"
@@ -80,6 +81,15 @@ class USBHID final : public Component, public key_provider::KeyProvider {
   }
 #endif
 
+  /// Key code, modifiers and whether the key is pressed
+  template<typename F> void add_on_key_change_callback(F &&callback) {
+    this->key_change_callback_.add(std::forward<F>(callback));
+  }
+  /// Motion x and y, wheel and the pressed buttons as a bit mask
+  template<typename F> void add_on_pointer_callback(F &&callback) {
+    this->pointer_callback_.add(std::forward<F>(callback));
+  }
+
  protected:
   static void driver_event_cb(hid_host_device_handle_t handle, hid_host_driver_event_t event, void *arg);
   static void interface_event_cb(hid_host_device_handle_t handle, hid_host_interface_event_t event, void *arg);
@@ -105,6 +115,10 @@ class USBHID final : public Component, public key_provider::KeyProvider {
   int motion_x_{0};
   int motion_y_{0};
   int motion_wheel_{0};
+  LazyCallbackManager<void(uint8_t, uint8_t, bool)> key_change_callback_;
+  LazyCallbackManager<void(int, int, int, uint8_t)> pointer_callback_;
+  /// The buttons of the last mouse report
+  uint8_t buttons_{0};
   /// A report did not fit in the queue, so a release may be missing
   std::atomic<bool> events_lost_{false};
 
