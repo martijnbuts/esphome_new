@@ -65,7 +65,7 @@ class USBXbox final : public usb_host::USBClient {
   void start_controller_();
   void read_();
   void restart_read_();
-  void resume_read_();
+  void resume_read_(bool reset_toggle);
   bool send_(std::initializer_list<uint8_t> packet);
   void send_gip_(std::initializer_list<uint8_t> packet);
   void handle_report_(const Report &report);
@@ -83,6 +83,7 @@ class USBXbox final : public usb_host::USBClient {
   uint8_t out_endpoint_{0};
   uint8_t in_packet_size_{0};
   uint8_t sequence_{0};
+  uint8_t failed_reads_{0};
   std::atomic<bool> reading_{false};
   std::atomic<bool> read_failed_{false};
   std::atomic<bool> halt_cleared_{false};

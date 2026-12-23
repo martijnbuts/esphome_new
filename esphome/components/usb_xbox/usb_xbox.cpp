@@ -17,6 +17,7 @@ ESPHOME_LOG_TAG(TAG, "usb_xbox");
 
 static constexpr UBaseType_t REPORT_QUEUE_SIZE = 16;
 static constexpr uint32_t RESTART_READ_ID = 0;
+static constexpr uint32_t FIRST_RESTART_READ_MS = 10;
 static constexpr uint32_t RESTART_READ_MS = 500;
 
 // Interface class, subclass and protocol of the controls
@@ -68,10 +69,11 @@ void USBXbox::loop() {
   this->update_axes_(this->controller_state_.axes);
   if (this->read_failed_.exchange(false)) {
     // Also seen while the controller is being unplugged; the disconnect cancels this
-    this->set_timeout(RESTART_READ_ID, RESTART_READ_MS, [this]() { this->restart_read_(); });
+    this->set_timeout(RESTART_READ_ID, this->failed_reads_ == 0 ? FIRST_RESTART_READ_MS : RESTART_READ_MS,
+                      [this]() { this->restart_read_(); });
   }
   if (this->halt_cleared_.exchange(false))
-    this->resume_read_();
+    this->resume_read_(true);
   if (!had_usb_event)
     this->disable_loop();
 }
@@ -136,6 +138,7 @@ void USBXbox::on_connected() {
   ESP_LOGI(TAG, "%s controller connected", LOG_STR_ARG(type_name(this->type_)));
   this->read_failed_.store(false);
   this->halt_cleared_.store(false);
+  this->failed_reads_ = 0;
   this->reading_.store(true);
   this->read_();
   this->start_controller_();
@@ -224,41 +227,72 @@ void USBXbox::read_() {
   }
 }
 
+// Tries more each time: only this side after one bad packet, then the endpoint of the controller, then its interface
 void USBXbox::restart_read_() {
   if (!this->reading_.load())
     return;
+  const uint8_t attempt = this->failed_reads_;
+  if (attempt < UINT8_MAX)
+    this->failed_reads_++;
   if (this->read_error_log_.allow(App.get_loop_component_start_time())) {
     ESP_LOGW(TAG, "Reading failed with status %u, trying again", this->read_status_.load());
   }
-  usb_host_endpoint_halt(this->device_handle_, this->in_endpoint_);
-  usb_host_endpoint_flush(this->device_handle_, this->in_endpoint_);
-  // The controller has to clear its side of the endpoint too, or every next read fails as well
+  for (uint8_t endpoint : {this->in_endpoint_, this->out_endpoint_}) {
+    usb_host_endpoint_halt(this->device_handle_, endpoint);
+    usb_host_endpoint_flush(this->device_handle_, endpoint);
+  }
+  if (attempt == 0) {
+    this->resume_read_(false);
+    return;
+  }
   const auto done = [this](const usb_host::TransferStatus &status) {
-    if (!status.success) {
+    if (status.success) {
+      this->halt_cleared_.store(true);
+    } else {
       this->read_status_.store(status.error_code);
       this->read_failed_.store(true);
-    } else {
-      this->halt_cleared_.store(true);
     }
     this->enable_loop_soon_any_context();
   };
-  if (!this->control_transfer(USB_BM_REQUEST_TYPE_RECIP_ENDPOINT, USB_B_REQUEST_CLEAR_FEATURE, ENDPOINT_HALT,
-                              this->in_endpoint_, done)) {
+  bool sent;
+  if (attempt % 2 == 1) {
+    sent = this->control_transfer(USB_BM_REQUEST_TYPE_RECIP_ENDPOINT, USB_B_REQUEST_CLEAR_FEATURE, ENDPOINT_HALT,
+                                  this->in_endpoint_, done);
+  } else {
+    sent = this->control_transfer(USB_BM_REQUEST_TYPE_RECIP_INTERFACE, USB_B_REQUEST_SET_INTERFACE, 0,
+                                  this->interface_number_, done);
+  }
+  if (!sent) {
     this->read_failed_.store(true);
     this->enable_loop_soon_any_context();
   }
 }
 
-void USBXbox::resume_read_() {
+void USBXbox::resume_read_(bool reset_toggle) {
   if (!this->reading_.load())
     return;
-  usb_host_endpoint_reset_data_toggle(this->device_handle_, this->in_endpoint_);
-  usb_host_endpoint_clear(this->device_handle_, this->in_endpoint_);
-  ESP_LOGD(TAG, "Reading again");
+  if (reset_toggle && this->failed_reads_ % 2 == 1) {
+    // The controller started its interface again; do the same here, which also takes a new host channel
+    esp_err_t err = usb_host_interface_release(this->handle_, this->device_handle_, this->interface_number_);
+    if (err == ESP_OK)
+      err = usb_host_interface_claim(this->handle_, this->device_handle_, this->interface_number_, 0);
+    ESP_LOGD(TAG, "Interface claimed again: %s", esp_err_to_name(err));
+  } else {
+    for (uint8_t endpoint : {this->in_endpoint_, this->out_endpoint_}) {
+      if (reset_toggle && endpoint == this->in_endpoint_)
+        usb_host_endpoint_reset_data_toggle(this->device_handle_, endpoint);
+      usb_host_endpoint_clear(this->device_handle_, endpoint);
+    }
+  }
+  ESP_LOGD(TAG, "Reading again, attempt %u", this->failed_reads_);
   this->read_();
 }
 
 void USBXbox::handle_report_(const Report &report) {
+  if (this->failed_reads_ != 0) {
+    ESP_LOGI(TAG, "Reading works again after attempt %u", this->failed_reads_);
+    this->failed_reads_ = 0;
+  }
   const uint8_t *data = report.data.data();
   ControllerState state = this->controller_state_;
   if (this->type_ == ControllerType::CONTROLLER_TYPE_XBOX_360) {
