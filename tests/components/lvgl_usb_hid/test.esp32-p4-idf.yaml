@@ -1,0 +1,7 @@
+substitutions:
+  cs_pin: GPIO20
+  dc_pin: GPIO21
+
+packages:
+  spi: !include ../../test_build_components/common/spi/esp32-p4-idf.yaml
+  lvgl_usb_hid: !include common.yaml

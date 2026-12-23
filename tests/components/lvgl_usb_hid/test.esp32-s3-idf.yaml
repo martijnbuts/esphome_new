@@ -1,0 +1,7 @@
+substitutions:
+  cs_pin: GPIO15
+  dc_pin: GPIO16
+
+packages:
+  spi: !include ../../test_build_components/common/spi/esp32-s3-idf.yaml
+  lvgl_usb_hid: !include common.yaml
