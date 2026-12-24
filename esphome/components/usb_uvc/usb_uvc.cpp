@@ -434,7 +434,6 @@ void UVCCamera::loop() {
   if (!this->current_image_) {
     uvc_host_frame_t *frame;
     if (xQueueReceive(this->frame_queue_, &frame, 0) == pdTRUE) {
-      const size_t length = frame->data_len;
 #ifdef USE_USB_UVC_INFRARED
       if (frame->vs_format.format == UVC_VS_FORMAT_GREY) {
         // The requests stay in place for the next frame
@@ -450,9 +449,10 @@ void UVCCamera::loop() {
       this->current_image_ = this->reusable_image_;
       this->pending_requesters_ = 0;
       this->frames_published_++;
-      this->bytes_published_ += length;
+      this->bytes_published_ += this->current_image_->get_data_length();
       this->status_clear_warning();
-      ESP_LOGV(TAG, "Frame of %zu bytes for requesters 0x%02X", length, this->current_image_->get_requesters());
+      ESP_LOGV(TAG, "Frame of %zu bytes for requesters 0x%02X", this->current_image_->get_data_length(),
+               this->current_image_->get_requesters());
       for (uint8_t i = 0; i < this->listener_count_; i++)
         this->listeners_[i]->on_camera_image(this->current_image_);
       return;
