@@ -32,11 +32,10 @@ CONFIG_SCHEMA = cv.Schema(
 SENSORS = (CONF_CONNECTED_SPEAKER, CONF_SPEAKER_STATUS)
 
 
-def _final_validate(config: ConfigType) -> ConfigType:
+def _final_validate(config: ConfigType) -> None:
     for key in SENSORS:
         if key in config:
             require_a2dp(config[CONF_USB_BLUETOOTH_ID], key)
-    return config
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate

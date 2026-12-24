@@ -28,9 +28,8 @@ CONFIG_SCHEMA = cv.Schema(
 )
 
 
-def _final_validate(config: ConfigType) -> ConfigType:
+def _final_validate(config: ConfigType) -> None:
     require_a2dp(config[CONF_USB_BLUETOOTH_ID], CONF_SPEAKER_BUTTONS)
-    return config
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate

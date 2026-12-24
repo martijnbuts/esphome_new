@@ -34,14 +34,13 @@ CONFIG_SCHEMA = cv.Schema(
 )
 
 
-def _final_validate(config: ConfigType) -> ConfigType:
+def _final_validate(config: ConfigType) -> None:
     parent_id = config[CONF_USB_BLUETOOTH_ID]
     for entry in fv.full_config.get().get(DOMAIN) or []:
         if entry[CONF_ID] == parent_id and not entry[CONF_BLUEDROID]:
             raise cv.Invalid(
                 f"The speaker select needs {CONF_BLUEDROID}: true on the usb_bluetooth entry '{parent_id}'"
             )
-    return config
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate
