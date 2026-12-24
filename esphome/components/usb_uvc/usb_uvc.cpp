@@ -334,7 +334,7 @@ void UVCCamera::enable_lamp_() {
   }
 }
 
-static volatile uint32_t dbg_frames = 0, dbg_lit = 0, dbg_encode = 0, dbg_measure = 0, dbg_gap = 0, dbg_prev = 0, dbg_bright[2];
+static volatile uint32_t dbg_frames = 0, dbg_lit = 0, dbg_encode = 0;
 
 bool UVCCamera::is_lit_frame_(const uvc_host_frame_t *frame) {
   // A prime step, so that the samples are spread over the columns
@@ -342,7 +342,6 @@ bool UVCCamera::is_lit_frame_(const uvc_host_frame_t *frame) {
   if (frame->data_len != static_cast<size_t>(frame->vs_format.h_res) * frame->vs_format.v_res)
     return false;
   uint32_t brightness = 0;
-  const uint32_t dbg_t = micros();
   for (size_t i = 0; i < frame->data_len; i += SAMPLE_STEP)
     brightness += frame->data[i];
   const bool lit = brightness >= this->last_brightness_;
@@ -350,10 +349,6 @@ bool UVCCamera::is_lit_frame_(const uvc_host_frame_t *frame) {
   if (lit)
     dbg_lit = dbg_lit + 1;
   this->last_brightness_ = brightness;
-  dbg_measure = micros() - dbg_t;
-  dbg_gap = dbg_t - dbg_prev;
-  dbg_prev = dbg_t;
-  dbg_bright[dbg_frames & 1] = brightness / (frame->data_len / SAMPLE_STEP);
   return lit;
 }
 
@@ -369,7 +364,7 @@ bool UVCCamera::encode_frame_(uvc_host_frame_t *frame) {
   camera::EncoderError err;
   const uint32_t dbg_start = micros();
   static uint32_t dbg_last = 0;
-  ESP_LOGI("dbg", "frame after %u us, %u frames %u lit, encode %u us, measure %u us, gap %u us, brightness %u %u", (unsigned) (dbg_start - dbg_last), (unsigned) dbg_frames, (unsigned) dbg_lit, (unsigned) dbg_encode, (unsigned) dbg_measure, (unsigned) dbg_gap, (unsigned) dbg_bright[0], (unsigned) dbg_bright[1]);
+  ESP_LOGI("dbg", "frame after %u us, %u frames %u lit, encode %u us", (unsigned) (dbg_start - dbg_last), (unsigned) dbg_frames, (unsigned) dbg_lit, (unsigned) dbg_encode);
   dbg_last = dbg_start;
   do {
     err = this->encoder_->encode_pixels(&spec, &pixels);
