@@ -69,7 +69,18 @@ CONFIG_SCHEMA = cv.All(
 
 async def to_code(config: ConfigType) -> None:
     cg.add_define("USE_CAMERA")
-    esp32.add_idf_component(name="espressif/usb_host_uvc", ref=USB_HOST_UVC_VERSION)
+    # TEST ONLY: usb_host_uvc with 8-bit grayscale; the USB library from the same commit
+    for name, path in (
+        ("espressif/usb", "host/usb"),
+        ("espressif/usb_host_uvc", "host/class/uvc/usb_host_uvc"),
+    ):
+        esp32.add_idf_component(
+            name=name,
+            repo="https://github.com/martijnbuts/esp-usb.git",
+            ref="f002ff84ef4dcc7ba7c243cca1c68720dadc1fb5",
+            path=path,
+        )
+    esp32.include_builtin_idf_component("esp_driver_jpeg")
     width, height = config[CONF_RESOLUTION]
     idle_framerate = config[CONF_IDLE_FRAMERATE]
     var = cg.new_Pvariable(

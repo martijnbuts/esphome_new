@@ -17,6 +17,7 @@
 #include "esphome/core/log.h"
 #include "esphome/core/static_task.h"
 
+#include "driver/jpeg_encode.h"
 #include "usb/uvc_host.h"
 
 namespace esphome::usb_uvc {
@@ -27,18 +28,26 @@ class UVCImage final : public camera::CameraImage {
   void set_frame(uvc_host_frame_t *frame, uint8_t requesters) {
     this->frame_ = frame;
     this->requesters_ = requesters;
+    this->data_ = frame->data;
+    this->len_ = frame->data_len;
+  }
+  void set_data(uint8_t *data, size_t len) {
+    this->data_ = data;
+    this->len_ = len;
   }
   uvc_host_frame_t *get_frame() const { return this->frame_; }
   uint8_t get_requesters() const { return this->requesters_; }
 
-  uint8_t *get_data_buffer() override { return this->frame_->data; }
-  size_t get_data_length() override { return this->frame_->data_len; }
+  uint8_t *get_data_buffer() override { return this->data_; }
+  size_t get_data_length() override { return this->len_; }
   bool was_requested_by(camera::CameraRequester requester) const override {
     return (this->requesters_ & (1U << requester)) != 0;
   }
 
  protected:
   uvc_host_frame_t *frame_{nullptr};
+  uint8_t *data_{nullptr};
+  size_t len_{0};
   uint8_t requesters_{0};
 };
 
@@ -112,6 +121,11 @@ class UVCCamera final : public camera::Camera {
   /// Returns false when the device has no camera with this index.
   bool log_formats_(uint8_t address, uint8_t index);
   void release_image_();
+  /// TEST ONLY: grayscale frame to JPEG; false drops the frame
+  bool encode_grey_(const uvc_host_frame_t *frame);
+  jpeg_encoder_handle_t encoder_{nullptr};
+  uint8_t *jpeg_{nullptr};
+  size_t jpeg_size_{0};
   void read_descriptor_(uint8_t address);
   void probe_extension_unit_(uvc_host_stream_hdl_t stream);
   void add_report_(const char *name, const uint8_t *data, size_t len);

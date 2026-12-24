@@ -41,6 +41,8 @@ static const LogString *format_name(enum uvc_host_stream_format format) {
       return LOG_STR("H264");
     case UVC_VS_FORMAT_H265:
       return LOG_STR("H265");
+    case UVC_VS_FORMAT_GREY:
+      return LOG_STR("GREY");
     case UVC_VS_FORMAT_NV12:
       return LOG_STR("NV12");
     default:
@@ -372,6 +374,46 @@ void UVCCamera::close_stream_() {
            this->transfer_errors_.load());
 }
 
+bool UVCCamera::encode_grey_(const uvc_host_frame_t *frame) {
+  const uint32_t width = frame->vs_format.h_res, height = frame->vs_format.v_res;
+  uint32_t sum = 0;
+  uint8_t top = 0;
+  size_t count = 0;
+  for (size_t i = 0; i < frame->data_len; i += 97) {
+    sum += frame->data[i];
+    top = std::max(top, frame->data[i]);
+    count++;
+  }
+  ESP_LOGI("ir", "Frame %zu of %" PRIu32 " bytes, brightness average %" PRIu32 ", highest %u", frame->data_len,
+           width * height, count != 0 ? sum / count : 0, top);
+  if (frame->data_len < width * height)
+    return false;
+  if (this->encoder_ == nullptr) {
+    jpeg_encode_engine_cfg_t engine{};
+    engine.timeout_ms = 1000;
+    if (jpeg_new_encoder_engine(&engine, &this->encoder_) != ESP_OK)
+      return false;
+    jpeg_encode_memory_alloc_cfg_t mem{};
+    mem.buffer_direction = JPEG_ENC_ALLOC_OUTPUT_BUFFER;
+    this->jpeg_ = static_cast<uint8_t *>(jpeg_alloc_encoder_mem(width * height, &mem, &this->jpeg_size_));
+  }
+  jpeg_encode_cfg_t config{};
+  config.width = width;
+  config.height = height;
+  config.src_type = JPEG_ENCODE_IN_FORMAT_GRAY;
+  config.sub_sample = JPEG_DOWN_SAMPLING_GRAY;
+  config.image_quality = 85;
+  uint32_t encoded = 0;
+  const esp_err_t err = jpeg_encoder_process(this->encoder_, &config, frame->data, width * height, this->jpeg_,
+                                             this->jpeg_size_, &encoded);
+  if (err != ESP_OK) {
+    ESP_LOGE("ir", "Encoding failed: %s", esp_err_to_name(err));
+    return false;
+  }
+  this->reusable_image_->set_data(this->jpeg_, encoded);
+  return true;
+}
+
 void UVCCamera::release_image_() {
   uvc_host_frame_return(this->stream_, this->current_image_->get_frame());
   this->current_image_.reset();
@@ -414,6 +456,10 @@ void UVCCamera::loop() {
     uvc_host_frame_t *frame;
     if (xQueueReceive(this->frame_queue_, &frame, 0) == pdTRUE) {
       this->reusable_image_->set_frame(frame, this->pending_requesters_);
+      if (frame->vs_format.format == UVC_VS_FORMAT_GREY && !this->encode_grey_(frame)) {
+        uvc_host_frame_return(this->stream_, frame);
+        return;
+      }
       this->current_image_ = this->reusable_image_;
       this->pending_requesters_ = 0;
       this->frames_published_++;
