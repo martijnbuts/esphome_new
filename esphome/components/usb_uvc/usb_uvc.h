@@ -89,6 +89,8 @@ class UVCCamera final : public camera::Camera {
   void set_camera_index(uint8_t index) { this->camera_index_ = index; }
   /// TEST ONLY: log the configuration descriptor and the Microsoft extension unit controls read at the last open
   void dump_report();
+  void start_packet_log();
+  void dump_packets();
   /// TEST ONLY: face authentication mode for the next open: 0 leaves it alone
   void set_face_auth(uint8_t flags);
 

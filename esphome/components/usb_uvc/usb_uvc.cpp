@@ -13,6 +13,13 @@
 #include "esphome/core/application.h"
 #include "esphome/core/log.h"
 
+extern "C" {
+extern uint16_t uvc_dbg_log[400][4];
+extern volatile int uvc_dbg_count;
+extern uint8_t uvc_dbg_header[64];
+extern volatile int uvc_dbg_header_len;
+}
+
 namespace esphome::usb_uvc {
 
 ESPHOME_LOG_TAG(TAG, "usb_uvc");
@@ -278,6 +285,26 @@ void UVCCamera::probe_extension_unit_(uvc_host_stream_hdl_t stream) {
         this->add_report_("cur after set", data, len);
       }
     }
+  }
+}
+
+void UVCCamera::start_packet_log() {
+  uvc_dbg_header_len = 0;
+  uvc_dbg_count = 0;
+}
+
+void UVCCamera::dump_packets() {
+  char line[200];
+  size_t pos = 0;
+  for (int i = 0; i < uvc_dbg_header_len; i++)
+    pos += snprintf(line + pos, sizeof(line) - pos, "%02X ", uvc_dbg_header[i]);
+  ESP_LOGI("pkt", "header of %d: %s", uvc_dbg_header_len, pos != 0 ? line : "-");
+  for (int i = 0; i < uvc_dbg_count; i += 8) {
+    pos = 0;
+    for (int j = i; j < i + 8 && j < uvc_dbg_count; j++)
+      pos += snprintf(line + pos, sizeof(line) - pos, "+%u|%u/%04X/%u ", uvc_dbg_log[j][3], uvc_dbg_log[j][0],
+                      uvc_dbg_log[j][1], uvc_dbg_log[j][2]);
+    ESP_LOGI("pkt", "%s", line);
   }
 }
 
