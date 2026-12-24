@@ -639,11 +639,6 @@ void USBBluetooth::send_command_(uint16_t opcode, const uint8_t *params, size_t 
   this->pending_opcode_.store(opcode, std::memory_order_release);
   this->set_timeout(COMMAND_TIMEOUT_ID, COMMAND_TIMEOUT_MS, [this]() {
     ESP_LOGE(TAG, "No answer to HCI command 0x%04X", this->pending_opcode_.load(std::memory_order_acquire));
-    ESP_LOGW(TAG, "TEST: fragment %u of %u, control busy %d, queued %d, slots 0x%04X, event_len %u",
-             static_cast<unsigned>(this->fragment_), static_cast<unsigned>(this->fragment_count_),
-             this->command_busy_.load() ? 1 : 0, this->command_queued_ ? 1 : 0,
-             static_cast<unsigned>(this->get_trq_in_use()), static_cast<unsigned>(this->event_len_));
-    hcd_bdma_debug_dump();
     this->finish_probe_(false);
   });
   // The controller's event can arrive before the host library reports the control transfer done: it reports
@@ -878,8 +873,6 @@ void USBBluetooth::finish_probe_(bool ok) {
   this->pending_opcode_.store(0, std::memory_order_release);
   this->download_ = nullptr;
   this->step_ = ok ? ProbeStep::PROBE_STEP_READY : ProbeStep::PROBE_STEP_FAILED;
-  if (ok)
-    hcd_bdma_debug_dump();  // TEST ONLY
   if (ok) {
     this->status_clear_warning();
 #ifdef USE_USB_BLUETOOTH_BLUEDROID
@@ -1252,7 +1245,7 @@ void USBBluetooth::set_a2dp_peer(const uint8_t *address) {
   uint8_t previous[6];
   memcpy(previous, this->a2dp_peer_, sizeof(previous));
   memcpy(this->a2dp_peer_, address, sizeof(this->a2dp_peer_));
-  this->a2dp_last_try_ = 0;
+  this->a2dp_last_try_.store(0, std::memory_order_release);
   this->a2dp_failures_.store(0, std::memory_order_release);
   ESP_LOGI(TAG, "Speaker set to %02X:%02X:%02X:%02X:%02X:%02X", address[0], address[1], address[2], address[3],
            address[4], address[5]);
@@ -1465,6 +1458,10 @@ void USBBluetooth::count_a2dp_failure_() {
   uint8_t failures = this->a2dp_failures_.load(std::memory_order_acquire);
   if (failures < A2DP_MAX_FAILURES)
     this->a2dp_failures_.store(++failures, std::memory_order_release);
+  // The wait before the next attempt counts from here, not from the start of this attempt, which can take
+  // several seconds before it fails
+  const uint32_t now = millis();
+  this->a2dp_last_try_.store(now == 0 ? 1 : now, std::memory_order_release);
   ESP_LOGI(TAG, "Speaker not reachable; next try in %" PRIu32 " s", a2dp_retry_ms(failures) / 1000);
 }
 
@@ -1524,7 +1521,7 @@ void USBBluetooth::a2dp_poll_step_() {
   }
   if (!this->a2dp_up_) {
     this->a2dp_up_ = this->a2dp_setup_();
-    this->a2dp_last_try_ = 0;
+    this->a2dp_last_try_.store(0, std::memory_order_release);
     return;
   }
 #ifdef USE_USB_BLUETOOTH_SPEAKER_BUTTONS
@@ -1553,11 +1550,11 @@ void USBBluetooth::a2dp_poll_step_() {
   // A connection attempt during a search fails, as the radio is busy with the search
   const bool may_connect = !this->scanning() && memcmp(this->a2dp_peer_, NO_PEER, sizeof(this->a2dp_peer_)) != 0;
   const A2dpState state = this->a2dp_state_.load(std::memory_order_acquire);
-  const A2dpStep step = a2dp_step(state, wanted, may_connect, now, this->a2dp_last_try_, this->a2dp_last_wanted_,
-                                  this->a2dp_failures_.load(std::memory_order_acquire));
+  const A2dpStep step = a2dp_step(state, wanted, may_connect, now, this->a2dp_last_try_.load(std::memory_order_acquire),
+                                  this->a2dp_last_wanted_, this->a2dp_failures_.load(std::memory_order_acquire));
   switch (step.action) {
     case A2dpAction::A2DP_ACTION_CONNECT:
-      this->a2dp_last_try_ = now == 0 ? 1 : now;
+      this->a2dp_last_try_.store(now == 0 ? 1 : now, std::memory_order_release);
       if (esp_a2d_source_connect(this->a2dp_peer_) != ESP_OK)
         return;
       break;
