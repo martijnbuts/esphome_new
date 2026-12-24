@@ -145,12 +145,13 @@ void UVCCamera::stream_event_cb(const uvc_host_stream_event_data_t *event, void 
 // Driver task: keep a frame only when the main loop asked for one; the others go straight back to the driver
 bool UVCCamera::frame_cb(const uvc_host_frame_t *frame, void *ctx) {
   auto *self = static_cast<UVCCamera *>(ctx);
-  if (!self->frame_wanted_.load() || frame->data_len == 0)
-    return true;
 #ifdef USE_USB_UVC_INFRARED
+  // Every frame is measured, because each one is compared with the one before it
   if (frame->vs_format.format == UVC_VS_FORMAT_GREY && !self->is_lit_frame_(frame))
     return true;
 #endif
+  if (!self->frame_wanted_.load() || frame->data_len == 0)
+    return true;
   auto *held = const_cast<uvc_host_frame_t *>(frame);
   if (xQueueSend(self->frame_queue_, &held, 0) != pdTRUE)
     return true;
