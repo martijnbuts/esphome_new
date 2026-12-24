@@ -77,7 +77,7 @@ async def to_code(config: ConfigType) -> None:
         esp32.add_idf_component(
             name=name,
             repo="https://github.com/martijnbuts/esp-usb.git",
-            ref="835122f2b83810968d1a83171b73b087ebdd75f1",
+            ref="0e180fa0f5d8c95c2d456c7c79dc7206bede46c1",
             path=path,
         )
     esp32.include_builtin_idf_component("esp_driver_jpeg")
