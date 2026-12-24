@@ -23,7 +23,9 @@ def test_entities_are_tied_to_their_control(
 
 
 def test_every_control_has_an_enumerator() -> None:
-    enumerators = re.findall(r"^  CONTROL_(\w+?)(?: = 0)?,$", HEADER.read_text(), re.MULTILINE)
+    enumerators = re.findall(
+        r"^  CONTROL_(\w+?)(?: = 0)?,$", HEADER.read_text(), re.MULTILINE
+    )
 
     # The C++ side counts on this order: numbers, switches, select
     assert enumerators == [
