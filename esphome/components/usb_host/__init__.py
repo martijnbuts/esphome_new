@@ -364,8 +364,7 @@ CONFIG_SCHEMA = cv.All(
 
 
 async def register_usb_client(config: ConfigType) -> MockObj:
-    var = cg.new_Pvariable(config[CONF_ID], config[CONF_VID], config[CONF_PID])
-    await cg.register_component(var, config)
+    var = await cg.new_component(config, config[CONF_VID], config[CONF_PID])
     # UTF-16 literals, the encoding the descriptors use, so the device compares code units
     if (manufacturer := config.get(CONF_MANUFACTURER)) is not None:
         cg.add(
@@ -385,7 +384,7 @@ async def register_usb_client(config: ConfigType) -> MockObj:
 # TEST ONLY: esp-usb copy with the split transaction patches. usb_audio takes usb_host_uac from the same
 # commit, whose manifest points espressif/usb at ../../../usb in that checkout.
 ESP_USB_REPO = "https://github.com/martijnbuts/esphome_new.git"
-ESP_USB_REF = "54dbd4b41d8e96d4ba70674a997593a77b3784af"
+ESP_USB_REF = "0714b5ba5c4a3167fa11e7a8fecdc9ea557919ac"
 
 
 async def to_code(config: ConfigType) -> None:
@@ -420,7 +419,6 @@ async def to_code(config: ConfigType) -> None:
     if config[CONF_DUAL_PORT]:
         cg.add_define("USE_USB_HOST_DUAL_PORT")
 
-    var = cg.new_Pvariable(config[CONF_ID])
-    await cg.register_component(var, config)
+    await cg.new_component(config)
     for device in config.get(CONF_DEVICES) or ():
         await register_usb_client(device)

@@ -82,6 +82,13 @@ void USBHost::setup() {
 #endif
 }
 
+#ifdef USE_USB_HOST_JTAG_PORT
+void USBHost::on_powerdown() {
+  // The PHY selection outlasts a restart and a system reset, so the next firmware would start with swapped pins
+  usb_wrap_ll_phy_select(&USB_WRAP, 1);
+}
+#endif
+
 #ifdef USE_USB_HOST_LIB_TASK
 // The library's processing (URB completions, hubs, enumeration) runs in usb_host_lib_handle_events(). With a
 // caller that blocks the main loop until a USB device answers (Bluedroid starting on a USB dongle), it cannot
