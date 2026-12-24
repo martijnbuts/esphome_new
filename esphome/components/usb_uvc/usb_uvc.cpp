@@ -187,6 +187,18 @@ bool UVCCamera::log_formats_(uint8_t address, uint8_t index) {
   return true;
 }
 
+// TEST ONLY: on the main loop, while streaming
+void UVCCamera::set_face_auth(uint8_t flags) {
+  this->face_auth_ = flags;
+  if (this->state_.load() != StreamState::STREAM_STATE_STREAMING)
+    return;
+  uint8_t data[9] = {1, 3, flags};
+  esp_err_t err = uvc_host_stream_unit_ctrl(this->stream_, 4, 6, UVC_HOST_REQ_SET_CUR, data, sizeof(data));
+  uint8_t cur[9]{};
+  uvc_host_stream_unit_ctrl(this->stream_, 4, 6, UVC_HOST_REQ_GET_CUR, cur, sizeof(cur));
+  ESP_LOGI("ir", "Face authentication mode 0x%02X: %s, now 0x%02X", flags, esp_err_to_name(err), cur[2]);
+}
+
 // TEST ONLY
 void UVCCamera::read_descriptor_(uint8_t address) {
   usb_host_client_handle_t client = nullptr;
@@ -253,8 +265,8 @@ void UVCCamera::probe_extension_unit_(uvc_host_stream_hdl_t stream) {
       if (uvc_host_stream_unit_ctrl(stream, unit, selector, static_cast<uvc_host_req_code_t>(0x83), data, len) ==
           ESP_OK) {
         // The entries of GET_MAX, each with the one mode asked for
-        for (size_t i = 0; i < data[0] && 1 + 9 * i + 9 <= len; i++)
-          data[2 + 9 * i] = this->face_auth_;
+        for (size_t i = 0; i < data[0] && 1 + 8 * i + 8 <= len; i++)
+          data[2 + 8 * i] = this->face_auth_;
         err = uvc_host_stream_unit_ctrl(stream, unit, selector, static_cast<uvc_host_req_code_t>(0x01), data, len);
         this->add_report_(err == ESP_OK ? "set" : esp_err_to_name(err), data, len);
         uvc_host_stream_unit_ctrl(stream, unit, selector, static_cast<uvc_host_req_code_t>(0x81), data, len);
@@ -384,8 +396,20 @@ bool UVCCamera::encode_grey_(const uvc_host_frame_t *frame) {
     top = std::max(top, frame->data[i]);
     count++;
   }
+  // Only a change of the light, or once a second at 30 fps
+  static uint32_t last_average = 0;
+  static uint32_t frame_count = 0;
+  const uint32_t average = count != 0 ? sum / count : 0;
+  if (average == last_average && ++frame_count % 30 != 0)
+    return this->encode_grey_jpeg_(frame);
+  last_average = average;
   ESP_LOGI("ir", "Frame %zu of %" PRIu32 " bytes, brightness average %" PRIu32 ", highest %u", frame->data_len,
            width * height, count != 0 ? sum / count : 0, top);
+  return this->encode_grey_jpeg_(frame);
+}
+
+bool UVCCamera::encode_grey_jpeg_(const uvc_host_frame_t *frame) {
+  const uint32_t width = frame->vs_format.h_res, height = frame->vs_format.v_res;
   if (frame->data_len < width * height)
     return false;
   if (this->encoder_ == nullptr) {

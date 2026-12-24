@@ -90,7 +90,7 @@ class UVCCamera final : public camera::Camera {
   /// TEST ONLY: log the configuration descriptor and the Microsoft extension unit controls read at the last open
   void dump_report();
   /// TEST ONLY: face authentication mode for the next open: 0 leaves it alone
-  void set_face_auth(uint8_t flags) { this->face_auth_ = flags; }
+  void set_face_auth(uint8_t flags);
 
   void setup() override;
   void loop() override;
@@ -123,6 +123,7 @@ class UVCCamera final : public camera::Camera {
   void release_image_();
   /// TEST ONLY: grayscale frame to JPEG; false drops the frame
   bool encode_grey_(const uvc_host_frame_t *frame);
+  bool encode_grey_jpeg_(const uvc_host_frame_t *frame);
   jpeg_encoder_handle_t encoder_{nullptr};
   uint8_t *jpeg_{nullptr};
   size_t jpeg_size_{0};
