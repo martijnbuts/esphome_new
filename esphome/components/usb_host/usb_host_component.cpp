@@ -4,8 +4,29 @@
 #include "usb_host.h"
 #include <cinttypes>
 #include "esphome/core/log.h"
-#if defined(USE_USB_HOST_FULL_SPEED_ONLY) && defined(USE_ESP32_VARIANT_ESP32P4)
-#include "soc/usb_dwc_struct.h"
+#ifdef USE_USB_HOST_FULL_SPEED_ONLY
+#include "hal/usb_dwc_ll.h"
+
+// espressif/usb's usb_host_config_t.fsls_only needs USB DWC HAL support that ESP-IDF 6.1.1 lacks (it arrives in
+// 6.1.2; switch to it then). HCFG.FSLSSupp only sticks once the core is in host mode, and every core reset (install,
+// port recovery) clears it, so it is set as the HCD powers the port on (-Wl,--wrap), before any port reset.
+// NOLINTBEGIN(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,readability-identifier-naming)
+extern "C" {
+// hcd.h is private to the USB host component: the handle is a pointer, HCD_PORT_CMD_POWER_ON the first command
+static constexpr int HCD_PORT_CMD_POWER_ON = 0;
+esp_err_t __real_hcd_port_command(void *port_hdl, int command);
+
+esp_err_t __wrap_hcd_port_command(void *port_hdl, int command) {
+  // usb_host_install() leaves peripheral_map at 0, so the only root port is 0: the high-speed USB-DWC
+  if (command == HCD_PORT_CMD_POWER_ON)
+    usb_dwc_ll_hcfg_set_fsls_supp_only(USB_DWC_LL_GET_HW(0));
+  return __real_hcd_port_command(port_hdl, command);
+}
+}  // extern "C"
+// NOLINTEND(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,readability-identifier-naming)
+#endif
+#ifdef USE_USB_HOST_JTAG_PORT
+#include "hal/usb_wrap_ll.h"
 #endif
 
 namespace esphome::usb_host {
@@ -18,15 +39,21 @@ void USBHost::setup() {
   config.fifo_settings_custom.nptx_fifo_lines = USB_HOST_FIFO_NPTX_LINES;
   config.fifo_settings_custom.ptx_fifo_lines = USB_HOST_FIFO_PTX_LINES;
 #endif
+#ifdef USE_USB_HOST_JTAG_PORT
+  // Swap the two full-speed PHYs: the full-speed controller takes GPIO24/25, and the USB JTAG unit moves to GPIO26/27
+  usb_wrap_ll_phy_select(&USB_WRAP, 0);
+  config.peripheral_map = BIT1;
+#endif
 
   if (usb_host_install(&config) != ESP_OK) {
+#ifdef USE_USB_HOST_JTAG_PORT
+    // Give the connector back to the USB JTAG unit, so the error can be logged and the board flashed through it
+    usb_wrap_ll_phy_select(&USB_WRAP, 1);
+#endif
     this->status_set_error(LOG_STR("usb_host_install failed"));
     this->mark_failed();
     return;
   }
-#if defined(USE_USB_HOST_FULL_SPEED_ONLY) && defined(USE_ESP32_VARIANT_ESP32P4)
-  this->hold_full_speed_();
-#endif
 #ifdef USE_USB_HOST_LIB_TASK
   xTaskCreate(USBHost::lib_task_fn, "usb_lib", USB_TASK_STACK_SIZE, this, USB_TASK_PRIORITY, &this->lib_task_handle_);
   if (this->lib_task_handle_ == nullptr) {
@@ -37,6 +64,13 @@ void USBHost::setup() {
 #endif
 }
 
+#ifdef USE_USB_HOST_JTAG_PORT
+void USBHost::on_powerdown() {
+  // The PHY selection outlasts a restart and a system reset, so the next firmware would start with swapped pins
+  usb_wrap_ll_phy_select(&USB_WRAP, 1);
+}
+#endif
+
 #ifdef USE_USB_HOST_LIB_TASK
 // The library's processing (URB completions, hubs, enumeration) runs in usb_host_lib_handle_events(). With a
 // caller that blocks the main loop until a USB device answers (Bluedroid starting on a USB dongle), it cannot
@@ -46,26 +80,11 @@ void USBHost::lib_task_fn(void *arg) {
   while (true) {
     uint32_t event_flags;
     usb_host_lib_handle_events(portMAX_DELAY, &event_flags);
-#if defined(USE_USB_HOST_FULL_SPEED_ONLY) && defined(USE_ESP32_VARIANT_ESP32P4)
-    // A port recovery runs inside usb_host_lib_handle_events() and soft resets the core
-    host->hold_full_speed_();
-#endif
   }
 }
 #endif
 
-#if defined(USE_USB_HOST_FULL_SPEED_ONLY) && defined(USE_ESP32_VARIANT_ESP32P4)
-// espressif/usb 1.6 has usb_host_config_t.fsls_only, but it needs USB DWC HAL support that ESP-IDF 6.1 does not
-// have and refuses the option there. HCFG.FSLSSupp is only cleared by a core soft reset (at install and when the
-// root port recovers), so it is set after install and again whenever it reads back clear. Returns true when it was
-// clear.
-bool USBHost::hold_full_speed_() {
-  if (USB_DWC_HS.hcfg_reg.fslssupp)
-    return false;
-  USB_DWC_HS.hcfg_reg.fslssupp = 1;
-  return true;
-}
-
+#ifdef USE_USB_HOST_FULL_SPEED_ONLY
 void USBHost::dump_config() { ESP_LOGCONFIG(TAG, "USB Host:\n  Full speed only: YES"); }
 #endif
 
@@ -79,12 +98,6 @@ void USBHost::loop() {
   if (event_flags != 0) {
     ESP_LOGD(TAG, "Event flags %" PRIu32 "X", event_flags);
   }
-#if defined(USE_USB_HOST_FULL_SPEED_ONLY) && defined(USE_ESP32_VARIANT_ESP32P4)
-  // A port recovery runs inside usb_host_lib_handle_events() and soft resets the core
-  if (this->hold_full_speed_()) {
-    ESP_LOGI(TAG, "Root port reset; full speed only set again");
-  }
-#endif
 }
 
 }  // namespace esphome::usb_host
