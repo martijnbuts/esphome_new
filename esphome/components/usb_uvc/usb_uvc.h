@@ -171,8 +171,8 @@ class UVCCamera final : public camera::Camera {
   std::atomic<bool> infrared_open_{false};
   uint8_t open_address_{0};
 #endif
-  /// Returns false when the device has no camera with this index.
-  bool log_formats_(uint8_t address, uint8_t index);
+  /// Returns false when the device has no camera with this index; found tells whether that one has the format.
+  bool log_formats_(uint8_t address, uint8_t index, const uvc_host_stream_format_t &wanted, bool *found);
   void release_image_();
 #ifdef USE_USB_UVC_CONTROLS
   /// Worker task: find the units of the camera, and write the wanted values or read the current ones
