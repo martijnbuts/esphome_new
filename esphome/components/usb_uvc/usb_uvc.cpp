@@ -334,8 +334,6 @@ void UVCCamera::enable_lamp_() {
   }
 }
 
-static volatile uint32_t dbg_frames = 0, dbg_lit = 0, dbg_encode = 0;
-
 bool UVCCamera::is_lit_frame_(const uvc_host_frame_t *frame) {
   // A prime step, so that the samples are spread over the columns
   static constexpr size_t SAMPLE_STEP = 97;
@@ -345,9 +343,6 @@ bool UVCCamera::is_lit_frame_(const uvc_host_frame_t *frame) {
   for (size_t i = 0; i < frame->data_len; i += SAMPLE_STEP)
     brightness += frame->data[i];
   const bool lit = brightness >= this->last_brightness_;
-  dbg_frames = dbg_frames + 1;
-  if (lit)
-    dbg_lit = dbg_lit + 1;
   this->last_brightness_ = brightness;
   return lit;
 }
@@ -362,14 +357,9 @@ bool UVCCamera::encode_frame_(uvc_host_frame_t *frame) {
   camera::CameraImageSpec spec{static_cast<uint16_t>(frame->vs_format.h_res),
                                static_cast<uint16_t>(frame->vs_format.v_res), camera::PIXEL_FORMAT_GRAYSCALE};
   camera::EncoderError err;
-  const uint32_t dbg_start = micros();
-  static uint32_t dbg_last = 0;
-  ESP_LOGI("dbg", "frame after %u us, %u frames %u lit, encode %u us", (unsigned) (dbg_start - dbg_last), (unsigned) dbg_frames, (unsigned) dbg_lit, (unsigned) dbg_encode);
-  dbg_last = dbg_start;
   do {
     err = this->encoder_->encode_pixels(&spec, &pixels);
   } while (err == camera::ENCODER_ERROR_RETRY_FRAME);
-  dbg_encode = micros() - dbg_start;
   uvc_host_frame_return(this->stream_, frame);
   if (err != camera::ENCODER_ERROR_SUCCESS) {
     ESP_LOGW(TAG, "Encoding failed: %s", camera::to_string(err));
