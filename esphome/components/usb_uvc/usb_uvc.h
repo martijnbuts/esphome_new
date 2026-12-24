@@ -20,29 +20,48 @@
 #ifdef USE_USB_UVC_CONTROLS
 #include "usb_uvc_controls.h"
 #endif
+#ifdef USE_USB_UVC_INFRARED
+#include "esphome/components/camera/encoder.h"
+#ifdef USE_SWITCH
+#include "esphome/components/switch/switch.h"
+#endif
+#endif
 
 #include "usb/uvc_host.h"
 
 namespace esphome::usb_uvc {
 
-/// An MJPEG frame held from the driver; the camera hands it back once every reader has released it.
+/// An MJPEG frame held from the driver, handed back once every reader has released it, or a JPEG of our own encoder.
 class UVCImage final : public camera::CameraImage {
  public:
   void set_frame(uvc_host_frame_t *frame, uint8_t requesters) {
     this->frame_ = frame;
+    this->data_ = frame->data;
+    this->length_ = frame->data_len;
     this->requesters_ = requesters;
   }
+#ifdef USE_USB_UVC_INFRARED
+  void set_encoded(const camera::EncoderBuffer *jpeg, uint8_t requesters) {
+    this->frame_ = nullptr;
+    this->data_ = jpeg->get_data();
+    this->length_ = jpeg->get_size();
+    this->requesters_ = requesters;
+  }
+#endif
+  /// The frame to hand back to the driver, or nullptr
   uvc_host_frame_t *get_frame() const { return this->frame_; }
   uint8_t get_requesters() const { return this->requesters_; }
 
-  uint8_t *get_data_buffer() override { return this->frame_->data; }
-  size_t get_data_length() override { return this->frame_->data_len; }
+  uint8_t *get_data_buffer() override { return this->data_; }
+  size_t get_data_length() override { return this->length_; }
   bool was_requested_by(camera::CameraRequester requester) const override {
     return (this->requesters_ & (1U << requester)) != 0;
   }
 
  protected:
   uvc_host_frame_t *frame_{nullptr};
+  uint8_t *data_{nullptr};
+  size_t length_{0};
   uint8_t requesters_{0};
 };
 
@@ -98,6 +117,19 @@ class UVCCamera final : public camera::Camera {
   void start_stream(camera::CameraRequester requester) override;
   void stop_stream(camera::CameraRequester requester) override;
 
+#ifdef USE_USB_UVC_INFRARED
+  void set_infrared_camera(camera::Encoder *encoder, uint16_t width, uint16_t height) {
+    this->encoder_ = encoder;
+    this->infrared_width_ = width;
+    this->infrared_height_ = height;
+  }
+#ifdef USE_SWITCH
+  SUB_SWITCH(infrared)
+#endif
+  /// Show the infrared camera instead of the color camera.
+  void set_infrared(bool infrared);
+#endif
+
 #ifdef USE_USB_UVC_CONTROLS
 #ifdef USE_NUMBER
   void set_control_number(Control control, number::Number *entity) { this->control_numbers_[control] = entity; }
@@ -123,6 +155,22 @@ class UVCCamera final : public camera::Camera {
   /// Returns true when opening failed and is worth another attempt.
   bool open_stream_(uint8_t address);
   void close_stream_();
+#ifdef USE_USB_UVC_INFRARED
+  /// Worker task: ask the camera to light its lamp for every other frame, as Windows Hello does
+  void enable_lamp_();
+  /// Driver task: true for a complete frame that is not darker than the one before it
+  bool is_lit_frame_(const uvc_host_frame_t *frame);
+  /// Encode a grayscale frame into the reusable image and hand the frame back
+  bool encode_frame_(uvc_host_frame_t *frame);
+  camera::Encoder *encoder_{nullptr};
+  uint16_t infrared_width_{0};
+  uint16_t infrared_height_{0};
+  uint32_t last_brightness_{0};
+  /// What the main loop asked for, and what the worker has opened
+  std::atomic<bool> infrared_{false};
+  std::atomic<bool> infrared_open_{false};
+  uint8_t open_address_{0};
+#endif
   /// Returns false when the device has no camera with this index.
   bool log_formats_(uint8_t address, uint8_t index);
   void release_image_();

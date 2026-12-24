@@ -41,6 +41,10 @@ static const LogString *format_name(enum uvc_host_stream_format format) {
       return LOG_STR("H265");
     case UVC_VS_FORMAT_NV12:
       return LOG_STR("NV12");
+#ifdef USE_USB_UVC_INFRARED
+    case UVC_VS_FORMAT_GREY:
+      return LOG_STR("GREY");
+#endif
     default:
       return LOG_STR("other");
   }
@@ -72,6 +76,10 @@ void UVCCamera::setup() {
     this->mark_failed(LOG_STR("Failed to install the UVC driver"));
     return;
   }
+#if defined(USE_USB_UVC_INFRARED) && defined(USE_SWITCH)
+  if (this->infrared_switch_ != nullptr)
+    this->infrared_switch_->restore();
+#endif
 #if ESPHOME_LOG_LEVEL >= ESPHOME_LOG_LEVEL_VERBOSE
   this->set_interval(STATS_INTERVAL_MS, [this]() { this->log_stats_(); });
 #endif
@@ -98,6 +106,9 @@ void UVCCamera::dump_config() {
                 "  Frame buffers: %u",
                 LOG_STR_ARG(this->get_log_name()), this->vid_, this->pid_, this->width_, this->height_,
                 this->framerate_, this->frame_buffers_);
+#ifdef USE_USB_UVC_INFRARED
+  ESP_LOGCONFIG(TAG, "  Infrared: grayscale %ux%u", this->infrared_width_, this->infrared_height_);
+#endif
 }
 
 // Driver task: only record the camera; the worker opens the stream
@@ -136,6 +147,10 @@ bool UVCCamera::frame_cb(const uvc_host_frame_t *frame, void *ctx) {
   auto *self = static_cast<UVCCamera *>(ctx);
   if (!self->frame_wanted_.load() || frame->data_len == 0)
     return true;
+#ifdef USE_USB_UVC_INFRARED
+  if (frame->vs_format.format == UVC_VS_FORMAT_GREY && !self->is_lit_frame_(frame))
+    return true;
+#endif
   auto *held = const_cast<uvc_host_frame_t *>(frame);
   if (xQueueSend(self->frame_queue_, &held, 0) != pdTRUE)
     return true;
@@ -204,6 +219,18 @@ bool UVCCamera::open_stream_(uint8_t address) {
   config.vs_format.v_res = this->height_;
   config.vs_format.fps = this->framerate_;
   config.vs_format.format = UVC_VS_FORMAT_MJPEG;
+#ifdef USE_USB_UVC_INFRARED
+  const bool infrared = this->infrared_.load();
+  this->infrared_open_.store(infrared);
+  this->open_address_ = address;
+  if (infrared) {
+    config.vs_format.h_res = this->infrared_width_;
+    config.vs_format.v_res = this->infrared_height_;
+    // The default frame rate of the camera, usually the only one
+    config.vs_format.fps = 0;
+    config.vs_format.format = UVC_VS_FORMAT_GREY;
+  }
+#endif
   config.advanced.number_of_frame_buffers = this->frame_buffers_;
   // 0 takes the frame size the camera reports for the format
   config.advanced.frame_size = 0;
@@ -229,21 +256,26 @@ bool UVCCamera::open_stream_(uint8_t address) {
     // The camera is gone, is not the configured one, or does not have the format
     return err != ESP_ERR_NOT_FOUND;
   }
+  this->stream_ = stream;
+#ifdef USE_USB_UVC_INFRARED
+  if (infrared)
+    this->enable_lamp_();
+#endif
   err = uvc_host_stream_start(stream);
   if (err != ESP_OK) {
+    this->stream_ = nullptr;
     uvc_host_stream_close(stream);
     this->open_error_.store(err);
     this->state_.store(StreamState::STREAM_STATE_IDLE);
     this->enable_loop_soon_any_context();
     return true;
   }
-  this->stream_ = stream;
 #ifdef USE_USB_UVC_CONTROLS
   this->connect_controls_(address, index);
 #endif
   this->state_.store(StreamState::STREAM_STATE_STREAMING);
-  ESP_LOGI(TAG, "Streaming MJPEG %ux%u at %u fps from camera %u at address %u", this->width_, this->height_,
-           this->framerate_, index, address);
+  ESP_LOGI(TAG, "Streaming %s %ux%u from camera %u at address %u", LOG_STR_ARG(format_name(config.vs_format.format)),
+           config.vs_format.h_res, config.vs_format.v_res, index, address);
   this->enable_loop_soon_any_context();
   return false;
 }
@@ -255,12 +287,90 @@ void UVCCamera::close_stream_() {
     ESP_LOGE(TAG, "Closing the stream failed: %s", esp_err_to_name(err));
   }
   this->stream_ = nullptr;
-  ESP_LOGI(TAG, "Camera disconnected; %" PRIu32 " frames sent, %" PRIu32 " transfer errors", this->frames_published_,
+  ESP_LOGI(TAG, "Stream closed; %" PRIu32 " frames sent, %" PRIu32 " transfer errors", this->frames_published_,
            this->transfer_errors_.load());
 }
 
+#ifdef USE_USB_UVC_INFRARED
+void UVCCamera::enable_lamp_() {
+  // Camera control extension unit {0F3F95DC-2632-4C4E-92C9-A04782F43BC8} of the Microsoft extensions to UVC 1.5
+  static constexpr uint8_t EXTENSION_UNIT_GUID[16] = {0xDC, 0x95, 0x3F, 0x0F, 0x32, 0x26, 0x4E, 0x4C,
+                                                      0x92, 0xC9, 0xA0, 0x47, 0x82, 0xF4, 0x3B, 0xC8};
+  static constexpr uint8_t FACE_AUTHENTICATION = 0x06;
+  static constexpr uint8_t MODE_ALTERNATIVE_FRAME_ILLUMINATION = 0x02;
+  // The payload is a count, and for each streaming interface its number and 7 bytes of flags
+  static constexpr uint8_t ENTRY_SIZE = 8;
+  uint8_t unit;
+  if (uvc_host_stream_find_extension_unit(this->stream_, EXTENSION_UNIT_GUID, &unit) != ESP_OK)
+    return;
+  bool supported = false;
+  uvc_host_stream_unit_supports_control(this->stream_, unit, FACE_AUTHENTICATION - 1, &supported);
+  uint8_t data[1 + ENTRY_SIZE * MAX_CAMERAS_PER_DEVICE]{};
+  if (!supported ||
+      uvc_host_stream_unit_ctrl(this->stream_, unit, FACE_AUTHENTICATION, UVC_HOST_REQ_GET_LEN, data, 2) != ESP_OK)
+    return;
+  const uint16_t length = encode_uint16(data[1], data[0]);
+  // The maximum has the modes of each interface
+  if (length > sizeof(data) ||
+      uvc_host_stream_unit_ctrl(this->stream_, unit, FACE_AUTHENTICATION, UVC_HOST_REQ_GET_MAX, data, length) != ESP_OK)
+    return;
+  for (uint16_t pos = 1; pos + ENTRY_SIZE <= length; pos += ENTRY_SIZE) {
+    if ((data[pos + 1] & MODE_ALTERNATIVE_FRAME_ILLUMINATION) == 0)
+      return;
+    data[pos + 1] = MODE_ALTERNATIVE_FRAME_ILLUMINATION;
+  }
+  const esp_err_t err =
+      uvc_host_stream_unit_ctrl(this->stream_, unit, FACE_AUTHENTICATION, UVC_HOST_REQ_SET_CUR, data, length);
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Switching the infrared lamp on failed: %s", esp_err_to_name(err));
+  }
+}
+
+bool UVCCamera::is_lit_frame_(const uvc_host_frame_t *frame) {
+  // A prime step, so that the samples are spread over the columns
+  static constexpr size_t SAMPLE_STEP = 97;
+  if (frame->data_len != static_cast<size_t>(frame->vs_format.h_res) * frame->vs_format.v_res)
+    return false;
+  uint32_t brightness = 0;
+  for (size_t i = 0; i < frame->data_len; i += SAMPLE_STEP)
+    brightness += frame->data[i];
+  const bool lit = brightness >= this->last_brightness_;
+  this->last_brightness_ = brightness;
+  return lit;
+}
+
+bool UVCCamera::encode_frame_(uvc_host_frame_t *frame) {
+  struct FrameBuffer final : public camera::Buffer {
+    explicit FrameBuffer(uvc_host_frame_t *frame) : frame(frame) {}
+    uint8_t *get_data_buffer() override { return this->frame->data; }
+    size_t get_data_length() override { return this->frame->data_len; }
+    uvc_host_frame_t *frame;
+  } pixels(frame);
+  camera::CameraImageSpec spec{static_cast<uint16_t>(frame->vs_format.h_res),
+                               static_cast<uint16_t>(frame->vs_format.v_res), camera::PIXEL_FORMAT_GRAYSCALE};
+  camera::EncoderError err;
+  do {
+    err = this->encoder_->encode_pixels(&spec, &pixels);
+  } while (err == camera::ENCODER_ERROR_RETRY_FRAME);
+  uvc_host_frame_return(this->stream_, frame);
+  if (err != camera::ENCODER_ERROR_SUCCESS) {
+    ESP_LOGW(TAG, "Encoding failed: %s", camera::to_string(err));
+    return false;
+  }
+  this->reusable_image_->set_encoded(this->encoder_->get_output_buffer(), this->pending_requesters_);
+  return true;
+}
+
+void UVCCamera::set_infrared(bool infrared) {
+  // The loop sees the difference with the open camera and closes that one
+  this->infrared_.store(infrared);
+  this->enable_loop();
+}
+#endif
+
 void UVCCamera::release_image_() {
-  uvc_host_frame_return(this->stream_, this->current_image_->get_frame());
+  if (uvc_host_frame_t *frame = this->current_image_->get_frame(); frame != nullptr)
+    uvc_host_frame_return(this->stream_, frame);
   this->current_image_.reset();
 }
 
@@ -271,8 +381,16 @@ void UVCCamera::loop() {
     // Logged here: the list of formats can fill the buffer for logs of other tasks, and the error would be dropped
     const esp_err_t err = this->open_error_.exchange(ESP_OK);
     if (err != ESP_OK) {
-      ESP_LOGE(TAG, "Opening MJPEG %ux%u at %u fps failed: %s", this->width_, this->height_, this->framerate_,
-               esp_err_to_name(err));
+#ifdef USE_USB_UVC_INFRARED
+      if (this->infrared_open_.load()) {
+        ESP_LOGE(TAG, "Opening grayscale %ux%u failed: %s", this->infrared_width_, this->infrared_height_,
+                 esp_err_to_name(err));
+      } else
+#endif
+      {
+        ESP_LOGE(TAG, "Opening MJPEG %ux%u at %u fps failed: %s", this->width_, this->height_, this->framerate_,
+                 esp_err_to_name(err));
+      }
       this->status_set_warning();
     }
     // The worker enables the loop again after opening a stream
@@ -288,7 +406,12 @@ void UVCCamera::loop() {
   if (this->current_image_ && this->current_image_.use_count() == 2)
     this->release_image_();
 
-  if (this->disconnected_.load()) {
+#ifdef USE_USB_UVC_INFRARED
+  const bool other_camera = this->infrared_.load() != this->infrared_open_.load();
+#else
+  static constexpr bool other_camera = false;
+#endif
+  if (this->disconnected_.load() || other_camera) {
     if (this->current_image_)
       return;
     // The driver does not close a stream that has a frame out
@@ -299,6 +422,10 @@ void UVCCamera::loop() {
     uvc_host_frame_t *frame;
     if (xQueueReceive(this->frame_queue_, &frame, 0) == pdTRUE)
       uvc_host_frame_return(this->stream_, frame);
+#ifdef USE_USB_UVC_INFRARED
+    if (!this->disconnected_.load())
+      this->connected_address_.store(this->open_address_);
+#endif
     this->state_.store(StreamState::STREAM_STATE_CLOSING);
     xTaskNotifyGive(this->worker_.get_handle());
     return;
@@ -307,14 +434,25 @@ void UVCCamera::loop() {
   if (!this->current_image_) {
     uvc_host_frame_t *frame;
     if (xQueueReceive(this->frame_queue_, &frame, 0) == pdTRUE) {
-      this->reusable_image_->set_frame(frame, this->pending_requesters_);
+      const size_t length = frame->data_len;
+#ifdef USE_USB_UVC_INFRARED
+      if (frame->vs_format.format == UVC_VS_FORMAT_GREY) {
+        // The requests stay in place for the next frame
+        if (!this->encode_frame_(frame)) {
+          this->single_requesters_ |= this->pending_requesters_ & ~this->stream_requesters_.load();
+          return;
+        }
+      } else
+#endif
+      {
+        this->reusable_image_->set_frame(frame, this->pending_requesters_);
+      }
       this->current_image_ = this->reusable_image_;
       this->pending_requesters_ = 0;
       this->frames_published_++;
-      this->bytes_published_ += frame->data_len;
+      this->bytes_published_ += length;
       this->status_clear_warning();
-      ESP_LOGV(TAG, "Frame of %zu bytes for requesters 0x%02X", frame->data_len,
-               this->current_image_->get_requesters());
+      ESP_LOGV(TAG, "Frame of %zu bytes for requesters 0x%02X", length, this->current_image_->get_requesters());
       for (uint8_t i = 0; i < this->listener_count_; i++)
         this->listeners_[i]->on_camera_image(this->current_image_);
       return;
