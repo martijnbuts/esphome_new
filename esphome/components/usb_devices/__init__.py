@@ -1,4 +1,5 @@
 import esphome.codegen as cg
+from esphome.components.const import CONF_PID, CONF_VID
 import esphome.config_validation as cv
 from esphome.const import CONF_ID, CONF_NAME
 from esphome.types import ConfigType
@@ -19,8 +20,6 @@ register_device_text_sensor = cg.slot_list(
 )
 
 CONF_NAMES = "names"
-CONF_VID = "vid"
-CONF_PID = "pid"
 
 NAME_SCHEMA = cv.Schema(
     {
