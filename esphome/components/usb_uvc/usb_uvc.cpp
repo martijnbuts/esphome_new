@@ -158,6 +158,8 @@ void UVCCamera::worker_task(void *param) {
       self->close_stream_();
       self->state_.store(StreamState::STREAM_STATE_IDLE);
     }
+    if (self->state_.load() == StreamState::STREAM_STATE_STREAMING && self->face_auth_pending_.exchange(false))
+      self->apply_face_auth_();
     if (self->state_.load() == StreamState::STREAM_STATE_IDLE) {
       uint8_t address = self->connected_address_.exchange(0);
       if (address != 0) {
@@ -187,16 +189,19 @@ bool UVCCamera::log_formats_(uint8_t address, uint8_t index) {
   return true;
 }
 
-// TEST ONLY: on the main loop, while streaming
+// TEST ONLY: the worker sends it; the main loop services the USB library and cannot wait for a control transfer
 void UVCCamera::set_face_auth(uint8_t flags) {
   this->face_auth_ = flags;
-  if (this->state_.load() != StreamState::STREAM_STATE_STREAMING)
-    return;
-  uint8_t data[9] = {1, 3, flags};
+  this->face_auth_pending_.store(true);
+  xTaskNotifyGive(this->worker_.get_handle());
+}
+
+void UVCCamera::apply_face_auth_() {
+  uint8_t data[9] = {1, 3, this->face_auth_};
   esp_err_t err = uvc_host_stream_unit_ctrl(this->stream_, 4, 6, UVC_HOST_REQ_SET_CUR, data, sizeof(data));
   uint8_t cur[9]{};
   uvc_host_stream_unit_ctrl(this->stream_, 4, 6, UVC_HOST_REQ_GET_CUR, cur, sizeof(cur));
-  ESP_LOGI("ir", "Face authentication mode 0x%02X: %s, now 0x%02X", flags, esp_err_to_name(err), cur[2]);
+  ESP_LOGI("ir", "Face authentication mode 0x%02X: %s, now 0x%02X", this->face_auth_, esp_err_to_name(err), cur[2]);
 }
 
 // TEST ONLY

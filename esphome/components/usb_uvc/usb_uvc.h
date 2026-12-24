@@ -161,6 +161,8 @@ class UVCCamera final : public camera::Camera {
   uint8_t frame_buffers_;
   int8_t camera_index_{-1};
   uint8_t face_auth_{0};
+  std::atomic<bool> face_auth_pending_{false};
+  void apply_face_auth_();
   uint8_t *descriptor_{nullptr};
   size_t descriptor_len_{0};
   char report_[2048]{};
