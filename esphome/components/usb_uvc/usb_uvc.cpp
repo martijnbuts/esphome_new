@@ -190,7 +190,7 @@ void UVCCamera::worker_task(void *param) {
   }
 }
 
-bool UVCCamera::log_formats_(uint8_t address, uint8_t index) {
+bool UVCCamera::log_formats_(uint8_t address, uint8_t index, const uvc_host_stream_format_t &wanted, bool *found) {
   auto list = std::make_unique<uvc_host_frame_info_t[]>(MAX_LOGGED_FORMATS);
   size_t size = MAX_LOGGED_FORMATS;
   if (uvc_host_get_frame_list(address, index, reinterpret_cast<uvc_host_frame_info_t(*)[]>(list.get()), &size) !=
@@ -199,6 +199,7 @@ bool UVCCamera::log_formats_(uint8_t address, uint8_t index) {
   ESP_LOGD(TAG, "Camera %u at address %u, formats:", index, address);
   for (size_t i = 0; i < size; i++) {
     const auto &f = list[i];
+    *found |= f.format == wanted.format && f.h_res == wanted.h_res && f.v_res == wanted.v_res;
     ESP_LOGD(TAG, "  %s %ux%u, default %.1f fps", LOG_STR_ARG(format_name(f.format)), f.h_res, f.v_res,
              f.default_interval != 0 ? 10000000.0f / static_cast<float>(f.default_interval) : 0.0f);
   }
@@ -243,8 +244,12 @@ bool UVCCamera::open_stream_(uint8_t address) {
   esp_err_t err = ESP_ERR_NOT_FOUND;
   uint8_t index = 0;
   for (; index < MAX_CAMERAS_PER_DEVICE; index++) {
-    if (!this->log_formats_(address, index))
+    bool found = false;
+    if (!this->log_formats_(address, index, config.vs_format, &found))
       break;
+    // Trying anyway logs an error in the driver
+    if (!found)
+      continue;
     config.usb.uvc_stream_index = index;
     err = uvc_host_stream_open(&config, STREAM_OPEN_TIMEOUT_MS, &stream);
     if (err != ESP_ERR_NOT_FOUND)
