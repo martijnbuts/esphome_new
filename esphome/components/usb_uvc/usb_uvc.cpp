@@ -442,8 +442,11 @@ bool UVCCamera::encode_grey_(const uvc_host_frame_t *frame) {
 
 bool UVCCamera::encode_grey_jpeg_(const uvc_host_frame_t *frame) {
   const uint32_t width = frame->vs_format.h_res, height = frame->vs_format.v_res;
-  if (frame->data_len < width * height)
+  // With the face authentication mode on, the camera sends slightly less than a full frame: fill the rest
+  if (frame->data_len < width * height * 9 / 10)
     return false;
+  if (frame->data_len < width * height && frame->data_buffer_len >= width * height)
+    memset(frame->data + frame->data_len, 128, width * height - frame->data_len);
   if (this->encoder_ == nullptr) {
     jpeg_encode_engine_cfg_t engine{};
     engine.timeout_ms = 1000;
