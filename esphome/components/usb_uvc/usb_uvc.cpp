@@ -197,6 +197,8 @@ bool UVCCamera::log_formats_(uint8_t address, uint8_t index, const uvc_host_stre
       ESP_OK)
     return false;
   ESP_LOGD(TAG, "Camera %u at address %u, formats:", index, address);
+  // A full list can be cut off, so try the camera then
+  *found = size == MAX_LOGGED_FORMATS;
   for (size_t i = 0; i < size; i++) {
     const auto &f = list[i];
     *found |= f.format == wanted.format && f.h_res == wanted.h_res && f.v_res == wanted.v_res;
