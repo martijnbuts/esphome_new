@@ -17,6 +17,10 @@
 #include "esphome/core/log.h"
 #include "esphome/core/static_task.h"
 
+#ifdef USE_USB_UVC_CONTROLS
+#include "usb_uvc_controls.h"
+#endif
+
 #include "usb/uvc_host.h"
 
 namespace esphome::usb_uvc {
@@ -94,6 +98,22 @@ class UVCCamera final : public camera::Camera {
   void start_stream(camera::CameraRequester requester) override;
   void stop_stream(camera::CameraRequester requester) override;
 
+#ifdef USE_USB_UVC_CONTROLS
+#ifdef USE_NUMBER
+  void set_control_number(Control control, number::Number *entity) { this->control_numbers_[control] = entity; }
+#endif
+#ifdef USE_SWITCH
+  void set_control_switch(Control control, switch_::Switch *entity) {
+    this->control_switches_[control - CONTROL_FIRST_SWITCH] = entity;
+  }
+#endif
+#ifdef USE_SELECT
+  void set_power_line_frequency_select(select::Select *entity) { this->power_line_frequency_select_ = entity; }
+#endif
+  /// Set a control of the camera, now or as soon as it is connected. The camera gets it again each time it connects.
+  void set_control(Control control, float value);
+#endif
+
  protected:
   static void driver_event_cb(const uvc_host_driver_event_data_t *event, void *ctx);
   static void stream_event_cb(const uvc_host_stream_event_data_t *event, void *ctx);
@@ -106,6 +126,14 @@ class UVCCamera final : public camera::Camera {
   /// Returns false when the device has no camera with this index.
   bool log_formats_(uint8_t address, uint8_t index);
   void release_image_();
+#ifdef USE_USB_UVC_CONTROLS
+  /// Worker task: find the units of the camera, and write the wanted values or read the current ones
+  void connect_controls_(uint8_t address, uint8_t index);
+  /// Worker task: write the controls that were changed
+  void write_controls_();
+  void transfer_control_(Control control, bool write);
+  void publish_controls_();
+#endif
 #if ESPHOME_LOG_LEVEL >= ESPHOME_LOG_LEVEL_VERBOSE
   void log_stats_();
   uint32_t stats_frames_{0};
@@ -114,6 +142,27 @@ class UVCCamera final : public camera::Camera {
   bool has_requested_image_() const { return this->single_requesters_ != 0 || this->stream_requesters_ != 0; }
 
   StaticTask worker_;
+#ifdef USE_USB_UVC_CONTROLS
+#ifdef USE_NUMBER
+  number::Number *control_numbers_[CONTROL_FIRST_SWITCH]{};
+#endif
+#ifdef USE_SWITCH
+  switch_::Switch *control_switches_[CONTROL_POWER_LINE_FREQUENCY - CONTROL_FIRST_SWITCH]{};
+#endif
+#ifdef USE_SELECT
+  select::Select *power_line_frequency_select_{nullptr};
+#endif
+  /// Written by the main loop, read by the worker
+  std::atomic<float> wanted_values_[CONTROL_COUNT]{};
+  /// Written by the worker, read by the main loop
+  std::atomic<float> current_values_[CONTROL_COUNT]{};
+  /// One bit per control: has a wanted value, still has to be written, has a value to publish
+  std::atomic<uint32_t> wanted_{0};
+  std::atomic<uint32_t> changed_{0};
+  std::atomic<uint32_t> to_publish_{0};
+  uint8_t processing_unit_{0};
+  uint8_t camera_terminal_{0};
+#endif
   std::shared_ptr<UVCImage> reusable_image_;
   std::shared_ptr<UVCImage> current_image_;
   camera::CameraListener **listeners_{nullptr};

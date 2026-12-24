@@ -154,6 +154,10 @@ void UVCCamera::worker_task(void *param) {
       self->close_stream_();
       self->state_.store(StreamState::STREAM_STATE_IDLE);
     }
+#ifdef USE_USB_UVC_CONTROLS
+    if (self->state_.load() == StreamState::STREAM_STATE_STREAMING)
+      self->write_controls_();
+#endif
     if (self->state_.load() == StreamState::STREAM_STATE_IDLE) {
       const uint8_t connected = self->connected_address_.exchange(0);
       const uint8_t address = connected != 0 ? connected : retry_address;
@@ -234,6 +238,9 @@ bool UVCCamera::open_stream_(uint8_t address) {
     return true;
   }
   this->stream_ = stream;
+#ifdef USE_USB_UVC_CONTROLS
+  this->connect_controls_(address, index);
+#endif
   this->state_.store(StreamState::STREAM_STATE_STREAMING);
   ESP_LOGI(TAG, "Streaming MJPEG %ux%u at %u fps from camera %u at address %u", this->width_, this->height_,
            this->framerate_, index, address);
@@ -272,6 +279,10 @@ void UVCCamera::loop() {
     this->disable_loop();
     return;
   }
+
+#ifdef USE_USB_UVC_CONTROLS
+  this->publish_controls_();
+#endif
 
   // Hand the frame back once every reader has released it
   if (this->current_image_ && this->current_image_.use_count() == 2)

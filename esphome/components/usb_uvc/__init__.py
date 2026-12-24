@@ -20,6 +20,8 @@ DEPENDENCIES = ["esp32", "psram"]
 AUTO_LOAD = ["camera", "usb_host"]
 DOMAIN = "usb_uvc"
 
+CONF_USB_UVC_ID = "usb_uvc_id"
+
 # Keep in sync with esphome/idf_component.yml
 USB_HOST_UVC_VERSION = "2.6.1"
 # The configuration descriptor of a webcam is about 1 to 3 KB; a device whose descriptor does not fit is not
@@ -73,6 +75,12 @@ CONFIG_SCHEMA = cv.All(
     ).extend(cv.COMPONENT_SCHEMA),
     _request_usb_resources,
 )
+
+
+async def get_controls_hub(config: ConfigType) -> cg.MockObj:
+    """The camera of a platform with picture controls."""
+    cg.add_define("USE_USB_UVC_CONTROLS")
+    return await cg.get_variable(config[CONF_USB_UVC_ID])
 
 
 async def to_code(config: ConfigType) -> None:
