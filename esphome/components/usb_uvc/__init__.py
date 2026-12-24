@@ -20,6 +20,8 @@ DEPENDENCIES = ["esp32", "psram"]
 AUTO_LOAD = ["camera", "usb_host"]
 DOMAIN = "usb_uvc"
 
+CONF_CAMERA_INDEX = "camera_index"
+
 # Keep in sync with esphome/idf_component.yml
 USB_HOST_UVC_VERSION = "2.6.1"
 # The configuration descriptor of a webcam is about 1 to 3 KB; a device whose descriptor does not fit is not
@@ -49,6 +51,8 @@ CONFIG_SCHEMA = cv.All(
             # 0 takes the first camera that is plugged in
             cv.Optional(usb_host.CONF_VID, default=0): cv.hex_uint16_t,
             cv.Optional(CONF_PID, default=0): cv.hex_uint16_t,
+            # Which camera of the device; the first one that has the format by default
+            cv.Optional(CONF_CAMERA_INDEX): cv.int_range(min=0, max=3),
             cv.Optional(CONF_RESOLUTION, default="640x480"): cv.dimensions,
             cv.Optional(CONF_FRAMERATE, default="15 fps"): cv.All(
                 cv.framerate, cv.Range(min=1, max=60), _whole_framerate
@@ -79,5 +83,6 @@ async def to_code(config: ConfigType) -> None:
         # 0 turns the idle requests off
         int(1000 / idle_framerate) if idle_framerate else 0,
     )
+    cg.add_optional(var.set_camera_index, config.get(CONF_CAMERA_INDEX))
     await setup_entity(var, config, "camera")
     await cg.register_component(var, config)

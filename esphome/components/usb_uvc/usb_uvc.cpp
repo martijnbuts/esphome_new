@@ -3,7 +3,9 @@
 #if defined(USE_ESP32_VARIANT_ESP32P4) || defined(USE_ESP32_VARIANT_ESP32S2) || defined(USE_ESP32_VARIANT_ESP32S3) || \
     defined(USE_ESP32_VARIANT_ESP32S31) || defined(USE_ESP32_VARIANT_ESP32H4)
 
+#include <algorithm>
 #include <cinttypes>
+#include <cstring>
 
 #include <esp_heap_caps.h>
 #include <memory>
@@ -17,7 +19,7 @@ ESPHOME_LOG_TAG(TAG, "usb_uvc");
 
 static constexpr uint32_t DRIVER_TASK_STACK_SIZE = 4096;
 static constexpr unsigned DRIVER_TASK_PRIORITY = 5;
-static constexpr uint32_t WORKER_TASK_STACK_SIZE = 4096;
+static constexpr uint32_t WORKER_TASK_STACK_SIZE = 6144;
 static constexpr UBaseType_t WORKER_TASK_PRIORITY = 4;
 // The device is connected already, so the driver need not wait for it
 static constexpr int STREAM_OPEN_TIMEOUT_MS = 0;
@@ -183,6 +185,99 @@ bool UVCCamera::log_formats_(uint8_t address, uint8_t index) {
   return true;
 }
 
+// TEST ONLY
+void UVCCamera::read_descriptor_(uint8_t address) {
+  usb_host_client_handle_t client = nullptr;
+  usb_host_client_config_t config{};
+  config.max_num_event_msg = 5;
+  config.async.client_event_callback = [](const usb_host_client_event_msg_t *, void *) {};
+  if (usb_host_client_register(&config, &client) != ESP_OK)
+    return;
+  usb_device_handle_t dev = nullptr;
+  if (usb_host_device_open(client, address, &dev) == ESP_OK) {
+    const usb_config_desc_t *desc = nullptr;
+    if (usb_host_get_active_config_descriptor(dev, &desc) == ESP_OK && desc != nullptr) {
+      if (this->descriptor_ == nullptr)
+        this->descriptor_ = static_cast<uint8_t *>(heap_caps_malloc(4096, MALLOC_CAP_SPIRAM));
+      this->descriptor_len_ = std::min<size_t>(desc->wTotalLength, 4096);
+      memcpy(this->descriptor_, desc, this->descriptor_len_);
+    }
+    usb_host_device_close(client, dev);
+  }
+  usb_host_client_handle_events(client, 0);
+  usb_host_client_deregister(client);
+}
+
+void UVCCamera::add_report_(const char *name, const uint8_t *data, size_t len) {
+  int n = snprintf(this->report_ + this->report_len_, sizeof(this->report_) - this->report_len_, "%s:", name);
+  this->report_len_ = std::min(sizeof(this->report_) - 1, this->report_len_ + n);
+  for (size_t i = 0; i < len && this->report_len_ + 4 < sizeof(this->report_); i++)
+    this->report_len_ += snprintf(this->report_ + this->report_len_, 4, " %02X", data[i]);
+  if (this->report_len_ + 2 < sizeof(this->report_)) {
+    this->report_[this->report_len_++] = '\n';
+    this->report_[this->report_len_] = 0;
+  }
+}
+
+void UVCCamera::probe_extension_unit_(uvc_host_stream_hdl_t stream) {
+  // MS_CAMERA_CONTROL_XU {0F3F95DC-2632-4C4E-92C9-A04782F43BC8}
+  static constexpr uint8_t MS_XU[16] = {0xDC, 0x95, 0x3F, 0x0F, 0x32, 0x26, 0x4E, 0x4C,
+                                        0x92, 0xC9, 0xA0, 0x47, 0x82, 0xF4, 0x3B, 0xC8};
+  uint8_t unit = 0;
+  esp_err_t err = uvc_host_stream_find_extension_unit(stream, MS_XU, &unit);
+  this->add_report_(esp_err_to_name(err), &unit, 1);
+  if (err != ESP_OK)
+    return;
+  static constexpr struct {
+    uint8_t request;
+    const char *name;
+  } REQUESTS[] = {{0x86, "info"}, {0x82, "min"}, {0x83, "max"}, {0x87, "def"}, {0x81, "cur"}};
+  for (uint8_t selector : {uint8_t(0x06), uint8_t(0x0A)}) {
+    uint8_t data[64]{};
+    err = uvc_host_stream_unit_ctrl(stream, unit, selector, static_cast<uvc_host_req_code_t>(0x85), data, 2);
+    this->add_report_(selector == 6 ? "faceauth len" : "irtorch len", data, 2);
+    if (err != ESP_OK)
+      continue;
+    const uint16_t len = std::min<uint16_t>(encode_uint16(data[1], data[0]), sizeof(data));
+    for (const auto &req : REQUESTS) {
+      memset(data, 0, sizeof(data));
+      const uint16_t want = req.request == 0x86 ? 1 : len;
+      err =
+          uvc_host_stream_unit_ctrl(stream, unit, selector, static_cast<uvc_host_req_code_t>(req.request), data, want);
+      this->add_report_(err == ESP_OK ? req.name : "failed", data, want);
+    }
+    if (selector == 6 && this->face_auth_ != 0) {
+      memset(data, 0, sizeof(data));
+      if (uvc_host_stream_unit_ctrl(stream, unit, selector, static_cast<uvc_host_req_code_t>(0x83), data, len) ==
+          ESP_OK) {
+        // The entries of GET_MAX, each with the one mode asked for
+        for (size_t i = 0; i < data[0] && 1 + 9 * i + 9 <= len; i++)
+          data[2 + 9 * i] = this->face_auth_;
+        err = uvc_host_stream_unit_ctrl(stream, unit, selector, static_cast<uvc_host_req_code_t>(0x01), data, len);
+        this->add_report_(err == ESP_OK ? "set" : esp_err_to_name(err), data, len);
+        uvc_host_stream_unit_ctrl(stream, unit, selector, static_cast<uvc_host_req_code_t>(0x81), data, len);
+        this->add_report_("cur after set", data, len);
+      }
+    }
+  }
+}
+
+void UVCCamera::dump_report() {
+  char hex[32 * 3 + 1];
+  for (size_t i = 0; i < this->descriptor_len_; i += 32) {
+    const size_t n = std::min<size_t>(32, this->descriptor_len_ - i);
+    for (size_t j = 0; j < n; j++)
+      snprintf(hex + 3 * j, 4, "%02X ", this->descriptor_[i + j]);
+    ESP_LOGI("desc", "%04X %s", (unsigned) i, hex);
+  }
+  char *line = this->report_;
+  while (line != nullptr && *line != 0) {
+    char *end = strchr(line, '\n');
+    ESP_LOGI("xu", "%.*s", end != nullptr ? (int) (end - line) : 200, line);
+    line = end != nullptr ? end + 1 : nullptr;
+  }
+}
+
 // Worker task
 bool UVCCamera::open_stream_(uint8_t address) {
   this->state_.store(StreamState::STREAM_STATE_OPENING);
@@ -205,14 +300,40 @@ bool UVCCamera::open_stream_(uint8_t address) {
   config.advanced.number_of_urbs = NUMBER_OF_URBS;
   config.advanced.urb_size = 0;
 
+  this->read_descriptor_(address);
+  this->report_len_ = 0;
   uvc_host_stream_hdl_t stream = nullptr;
   esp_err_t err = ESP_ERR_NOT_FOUND;
   uint8_t index = 0;
   for (; index < MAX_CAMERAS_PER_DEVICE; index++) {
     if (!this->log_formats_(address, index))
       break;
+    if (this->camera_index_ >= 0 && index != this->camera_index_)
+      continue;
     config.usb.uvc_stream_index = index;
     err = uvc_host_stream_open(&config, STREAM_OPEN_TIMEOUT_MS, &stream);
+    if (err == ESP_ERR_NOT_FOUND && this->camera_index_ >= 0) {
+      // TEST ONLY: take a format the camera has, MJPEG when it has that
+      auto list = std::make_unique<uvc_host_frame_info_t[]>(MAX_LOGGED_FORMATS);
+      size_t size = MAX_LOGGED_FORMATS;
+      if (uvc_host_get_frame_list(address, index, reinterpret_cast<uvc_host_frame_info_t(*)[]>(list.get()), &size) ==
+              ESP_OK &&
+          size != 0) {
+        size_t pick = 0;
+        for (size_t i = 0; i < size; i++) {
+          if (list[i].format == UVC_VS_FORMAT_MJPEG) {
+            pick = i;
+            break;
+          }
+        }
+        config.vs_format.h_res = list[pick].h_res;
+        config.vs_format.v_res = list[pick].v_res;
+        config.vs_format.fps = 0;
+        config.vs_format.format = list[pick].format;
+        this->add_report_("fallback format", reinterpret_cast<uint8_t *>(&config.vs_format), sizeof(config.vs_format));
+        err = uvc_host_stream_open(&config, STREAM_OPEN_TIMEOUT_MS, &stream);
+      }
+    }
     if (err != ESP_ERR_NOT_FOUND)
       break;
   }
@@ -223,6 +344,7 @@ bool UVCCamera::open_stream_(uint8_t address) {
     // The camera is gone, is not the configured one, or does not have the format
     return err != ESP_ERR_NOT_FOUND;
   }
+  this->probe_extension_unit_(stream);
   err = uvc_host_stream_start(stream);
   if (err != ESP_OK) {
     uvc_host_stream_close(stream);

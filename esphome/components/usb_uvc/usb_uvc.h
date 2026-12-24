@@ -77,6 +77,12 @@ class UVCCamera final : public camera::Camera {
         framerate_(framerate),
         frame_buffers_(frame_buffers) {}
 
+  void set_camera_index(uint8_t index) { this->camera_index_ = index; }
+  /// TEST ONLY: log the configuration descriptor and the Microsoft extension unit controls read at the last open
+  void dump_report();
+  /// TEST ONLY: face authentication mode for the next open: 0 leaves it alone
+  void set_face_auth(uint8_t flags) { this->face_auth_ = flags; }
+
   void setup() override;
   void loop() override;
   void dump_config() override;
@@ -106,6 +112,9 @@ class UVCCamera final : public camera::Camera {
   /// Returns false when the device has no camera with this index.
   bool log_formats_(uint8_t address, uint8_t index);
   void release_image_();
+  void read_descriptor_(uint8_t address);
+  void probe_extension_unit_(uvc_host_stream_hdl_t stream);
+  void add_report_(const char *name, const uint8_t *data, size_t len);
 #if ESPHOME_LOG_LEVEL >= ESPHOME_LOG_LEVEL_VERBOSE
   void log_stats_();
   uint32_t stats_frames_{0};
@@ -135,6 +144,12 @@ class UVCCamera final : public camera::Camera {
   uint16_t height_;
   uint8_t framerate_;
   uint8_t frame_buffers_;
+  int8_t camera_index_{-1};
+  uint8_t face_auth_{0};
+  uint8_t *descriptor_{nullptr};
+  size_t descriptor_len_{0};
+  char report_[2048]{};
+  size_t report_len_{0};
   uint8_t listener_count_{0};
   uint8_t pending_requesters_{0};
   /// The address of a camera that arrived and is not opened yet, 0 when none is waiting
