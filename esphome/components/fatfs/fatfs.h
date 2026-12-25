@@ -9,7 +9,8 @@
 
 namespace esphome::fatfs {
 
-/// FAT12, FAT16 and FAT32 through the FatFs library in ESP-IDF, on a block device with 512 byte blocks.
+/// FAT12, FAT16, FAT32 and, with the exfat option, exFAT through the FatFs library in ESP-IDF, on a block device
+/// with 512 byte blocks.
 /// A path is at most 255 bytes long.
 class FatFs : public filesystem::Filesystem {
  public:
