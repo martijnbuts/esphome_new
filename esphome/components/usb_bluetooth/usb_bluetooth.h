@@ -26,6 +26,10 @@
 #endif
 #ifdef USE_USB_BLUETOOTH_BLUEDROID
 struct esp_bluedroid_hci_driver_callbacks;
+#include "hci_trace.h"
+#endif
+#ifdef USE_USB_BLUETOOTH_MICROPHONE
+#include "usb/usb_types_stack.h"
 #endif
 
 extern "C" void hcd_bdma_debug_dump(void);
@@ -38,6 +42,14 @@ class USBBluetoothSpeaker;
 #endif
 #ifdef USE_USB_BLUETOOTH_SPEAKER_SELECT
 class USBBluetoothSpeakerSelect;
+#endif
+#ifdef USE_USB_BLUETOOTH_MICROPHONE
+/// Receives the voice (SCO) audio of the dongle.
+class VoiceSink {
+ public:
+  /// USB task: 16-bit mono PCM at 8 kHz
+  virtual void on_voice(uint8_t *data, size_t length) = 0;
+};
 #endif
 
 /// A USB Bluetooth dongle (Bluetooth Core Specification, USB transport) as a usb_host client.
@@ -154,6 +166,16 @@ class USBBluetooth final : public usb_host::USBClient {
 
   /// Whether a controller is connected and answered the start-up commands.
   bool is_ready() const { return this->step_ == ProbeStep::PROBE_STEP_READY; }
+#ifdef USE_USB_BLUETOOTH_MICROPHONE
+  /// Main loop: whether Classic Bluetooth is set up, so other profiles can start
+  bool classic_ready() const { return this->a2dp_up_; }
+  /// Main loop: open the voice endpoints for a synchronous (SCO) link and pass its audio to sink
+  bool start_voice(uint16_t handle, VoiceSink *sink);
+  /// Main loop: close the voice endpoints
+  void stop_voice();
+  /// Send the received voice back to the headset instead of silence
+  void set_voice_loopback(bool loopback) { this->voice_loopback_.store(loopback, std::memory_order_relaxed); }
+#endif
   /// The controller's public address, most significant byte first; all zero until it is ready.
   const uint8_t *address() const { return this->address_; }
 
@@ -206,6 +228,37 @@ class USBBluetooth final : public usb_host::USBClient {
   void handle_command_complete_(const uint8_t *ret, size_t len);
   void next_fragment_();
   void finish_probe_(bool ok);
+#ifdef USE_USB_BLUETOOTH_MICROPHONE
+  static constexpr size_t VOICE_TRANSFERS = 3;  // per direction
+  static constexpr size_t VOICE_FRAMES = 9;     // USB frames (1 ms) per transfer
+  static constexpr size_t VOICE_PACKET = 48;    // 3 ms of 16-bit mono PCM at 8 kHz
+  static constexpr size_t VOICE_FIFO = 16 * VOICE_PACKET;
+  static void voice_in_done(usb_transfer_t *transfer);
+  static void voice_out_done(usb_transfer_t *transfer);
+  void voice_parse_(const uint8_t *data, size_t length);
+  void voice_fill_(usb_transfer_t *transfer);
+  usb_transfer_t *voice_in_[VOICE_TRANSFERS]{};
+  usb_transfer_t *voice_out_[VOICE_TRANSFERS]{};
+  VoiceSink *voice_sink_{nullptr};
+  std::atomic<bool> voice_active_{false};
+  std::atomic<uint8_t> voice_in_flight_{0};
+  std::atomic<bool> voice_loopback_{false};
+  std::atomic<uint32_t> voice_packets_{0};
+  std::atomic<uint32_t> voice_errors_{0};
+  uint16_t voice_handle_{0};
+  uint16_t voice_mps_{0};
+  uint8_t voice_in_ep_{0};
+  uint8_t voice_out_ep_{0};
+  bool voice_claimed_{false};
+  // USB task: one HCI SCO packet being put together, and one being sent
+  uint8_t voice_rx_[3 + 255]{};
+  size_t voice_rx_len_{0};
+  uint8_t voice_tx_[3 + VOICE_PACKET]{};
+  size_t voice_tx_pos_{sizeof(voice_tx_)};
+  uint8_t voice_fifo_[VOICE_FIFO]{};
+  size_t voice_fifo_head_{0};
+  size_t voice_fifo_len_{0};
+#endif
 
   StaticFixedVector<RealtekImage> realtek_images_;
   // The HCI command being sent, reserved in setup() so sending allocates nothing

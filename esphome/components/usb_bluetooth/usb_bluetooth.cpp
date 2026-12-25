@@ -34,6 +34,10 @@ namespace esphome::usb_bluetooth {
 
 ESPHOME_LOG_TAG(TAG, "usb_bluetooth");
 
+#ifdef USE_USB_BLUETOOTH_BLUEDROID
+HciTrace g_hci_trace;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+#endif
+
 static constexpr uint32_t COMMAND_TIMEOUT_ID = 0;
 static constexpr uint16_t OP_DISCONNECT = 0x0406;
 static constexpr uint32_t COMMAND_TIMEOUT_MS = 3000;
@@ -121,6 +125,7 @@ void USBBluetooth::hci_send(const uint8_t *h4, uint16_t len) {
     return;
   }
   bool sent = false;
+  g_hci_trace.add(h4, len, false);
   auto done = [this](const usb_host::TransferStatus &status) {
     if (!status.success) {
       ESP_LOGW(TAG, "Send to the dongle failed (status %u)", status.error_code);
@@ -130,6 +135,11 @@ void USBBluetooth::hci_send(const uint8_t *h4, uint16_t len) {
   if (h4[0] == H4_COMMAND) {
     // Bluedroid sends one command at a time from its HCI task: one buffer, reserved once, holds it
     this->hci_command_.assign(h4 + 1, h4 + len);
+    // TEST ONLY: Accept Connection Request, last byte is the role: 0 become central, 1 stay peripheral.
+    static constexpr uint16_t OP_ACCEPT_CONNECTION = 0x0409;
+    if (len == 11 && encode_uint16(h4[2], h4[1]) == OP_ACCEPT_CONNECTION &&
+        g_hci_trace.accept_as_central.load(std::memory_order_relaxed))
+      this->hci_command_[9] = 0x00;
     sent = this->control_transfer(HCI_COMMAND_REQUEST_TYPE, 0, 0, 0, done, this->hci_command_);
   } else if (h4[0] == H4_ACL) {
     sent = this->transfer_out(this->acl_out_ep_, done, h4 + 1, len - 1);
@@ -242,6 +252,7 @@ void USBBluetooth::to_host_(uint8_t *h4, size_t len) {
   const auto *host = this->host_;
   if (host == nullptr || !this->host_attached_.load(std::memory_order_acquire))
     return;
+  g_hci_trace.add(h4, len, true);
   if (h4[0] == H4_EVENT)
     this->track_link_(h4 + 1, len - 1);
   host->notify_host_recv(h4, static_cast<uint16_t>(len));
@@ -422,6 +433,9 @@ void USBBluetooth::setup() {
   usb_host::USBClient::setup();
   // The longest command is a Realtek download fragment: opcode, length, index and RTL_FRAGMENT bytes
   this->command_.reserve(3 + 1 + RTL_FRAGMENT);
+#ifdef USE_USB_BLUETOOTH_BLUEDROID
+  this->set_interval(100, []() { g_hci_trace.poll(); });  // TEST ONLY
+#endif
 }
 
 void USBBluetooth::on_connected() {
@@ -491,6 +505,9 @@ void USBBluetooth::on_disconnected() {
   this->step_ = ProbeStep::PROBE_STEP_IDLE;
   this->download_ = nullptr;
   memset(this->address_, 0, sizeof(this->address_));
+#ifdef USE_USB_BLUETOOTH_MICROPHONE
+  this->stop_voice();
+#endif
   if (this->intf_ != 0xFF) {
     // Stop and cancel the transfers still queued on the interface's endpoints; it cannot be released before
     for (const uint8_t ep : {this->evt_ep_, this->acl_in_ep_, this->acl_out_ep_}) {

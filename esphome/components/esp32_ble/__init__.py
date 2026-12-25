@@ -613,9 +613,11 @@ def final_validation(config: ConfigType) -> None:
 
     # A USB Bluetooth dongle as the controller (usb_bluetooth with bluedroid: true)
     if _uses_usb_bluetooth(full_config):
-        # Classic Bluetooth (BR/EDR) on the dongle for an A2DP speaker
+        # Classic Bluetooth (BR/EDR) on the dongle for an A2DP speaker or a Classic HID device
+        # TEST ONLY: bt_hid is p1ngb4ck's external component
         add_idf_sdkconfig_option(
-            "CONFIG_BT_CLASSIC_ENABLED", _uses_usb_bluetooth_a2dp(full_config)
+            "CONFIG_BT_CLASSIC_ENABLED",
+            _uses_usb_bluetooth_a2dp(full_config) or "bt_hid" in full_config,
         )
         add_idf_sdkconfig_option("CONFIG_BT_BLE_ENABLED", True)
         add_idf_sdkconfig_option("CONFIG_BT_BLUEDROID_ENABLED", True)
