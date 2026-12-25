@@ -1,7 +1,6 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
-import shutil
 
 import esphome.codegen as cg
 from esphome.components import esp32, filesystem
@@ -15,7 +14,7 @@ from esphome.core import (
     core_data_accessor,
     coroutine_with_priority,
 )
-from esphome.helpers import rmtree
+from esphome.helpers import copy_file_if_changed, write_file_if_changed
 from esphome.types import ConfigType
 
 from . import DOMAIN
@@ -26,6 +25,8 @@ fatfs_ns = cg.esphome_ns.namespace("fatfs")
 FatFs = fatfs_ns.class_("FatFs", filesystem.Filesystem)
 
 CONF_EXFAT = "exfat"
+
+_TEST_DIRS = ("host_test", "test_apps")
 
 
 def _validate_exfat(config: ConfigType) -> ConfigType:
@@ -61,27 +62,28 @@ async def _set_lock_count() -> None:
     esp32.add_idf_sdkconfig_option("CONFIG_FATFS_FS_LOCK", count)
 
 
-def _copy_fatfs_with_exfat(source: Path, dest: Path, version: str) -> None:
-    """Copy ESP-IDF's fatfs component to dest with exFAT on; does nothing if dest is up to date."""
-    stamp = dest / ".esphome_exfat"
-    if stamp.is_file() and stamp.read_text(encoding="utf-8") == version:
-        return
-    if dest.exists():
-        rmtree(dest)
-    shutil.copytree(
-        source, dest, ignore=shutil.ignore_patterns("host_test", "test_apps")
-    )
-    header = dest / "src" / "ffconf.h"
+def _copy_fatfs_with_exfat(source: Path, dest: Path) -> None:
+    """Make dest a copy of ESP-IDF's fatfs component with exFAT on, writing only files that differ."""
+    config_header = Path("src", "ffconf.h")
     text, count = re.subn(
         r"^(#define\s+FF_FS_EXFAT\s+)0\b",
         r"\g<1>1",
-        header.read_text(encoding="utf-8"),
+        (source / config_header).read_text(encoding="utf-8"),
         flags=re.MULTILINE,
     )
     if count != 1:
-        raise EsphomeError(f"Cannot turn on exFAT in the FatFs of ESP-IDF {version}")
-    header.write_text(text, encoding="utf-8")
-    stamp.write_text(version, encoding="utf-8")
+        raise EsphomeError(f"Cannot turn on exFAT in {source / config_header}")
+    write_file_if_changed(dest / config_header, text)
+    keep = {config_header}
+    for path in source.rglob("*"):
+        name = path.relative_to(source)
+        if name in keep or name.parts[0] in _TEST_DIRS or not path.is_file():
+            continue
+        copy_file_if_changed(path, dest / name)
+        keep.add(name)
+    for path in list(dest.rglob("*")):
+        if path.is_file() and path.relative_to(dest) not in keep:
+            path.unlink()
 
 
 @coroutine_with_priority(CoroPriority.FINAL)
@@ -89,9 +91,12 @@ async def _enable_exfat() -> None:
     # ESP-IDF has no option for exFAT, so the build uses a copy of its fatfs component
     from esphome.espidf.toolchain import _get_idf_path
 
-    version = str(esp32.idf_version())
+    if esp32.is_idf_sdkconfig_option_enabled("CONFIG_FATFS_LFN_NONE"):
+        raise EsphomeError(
+            f"'{CONF_EXFAT}' needs long file names; remove CONFIG_FATFS_LFN_NONE from sdkconfig_options"
+        )
     dest = CORE.relative_build_path("exfat", "fatfs")
-    _copy_fatfs_with_exfat(_get_idf_path() / "components" / "fatfs", dest, version)
+    _copy_fatfs_with_exfat(_get_idf_path() / "components" / "fatfs", dest)
     esp32.add_idf_component(name="fatfs", path=str(dest))
 
 

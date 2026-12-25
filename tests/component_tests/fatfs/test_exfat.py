@@ -1,12 +1,16 @@
 """Tests for the exfat option of the fatfs filesystem platform."""
 
+import asyncio
+import os
 from pathlib import Path
 
 import pytest
 
+from esphome.components.esp32 import KEY_ESP32, KEY_SDKCONFIG_OPTIONS
 from esphome.components.fatfs.filesystem import (
     CONF_EXFAT,
     _copy_fatfs_with_exfat,
+    _enable_exfat,
     _validate_exfat,
 )
 import esphome.config_validation as cv
@@ -21,39 +25,49 @@ def source(tmp_path: Path) -> Path:
     source = tmp_path / "idf" / "fatfs"
     (source / "src").mkdir(parents=True)
     (source / "test_apps").mkdir()
+    (source / "test_apps" / "main.c").touch()
+    (source / "src" / "ff.c").write_text("old", encoding="utf-8")
     (source / "src" / "ffconf.h").write_text(FFCONF, encoding="utf-8")
     return source
 
 
+def _files(path: Path) -> dict[str, str]:
+    return {
+        file.relative_to(path).as_posix(): file.read_text(encoding="utf-8")
+        for file in path.rglob("*")
+        if file.is_file()
+    }
+
+
 def test_copy_turns_on_only_exfat(source: Path, tmp_path: Path) -> None:
     dest = tmp_path / "build" / "exfat" / "fatfs"
-    _copy_fatfs_with_exfat(source, dest, "6.1.1")
-    assert (dest / "src" / "ffconf.h").read_text(encoding="utf-8") == FFCONF.replace(
-        "#define FF_FS_EXFAT\t\t0", "#define FF_FS_EXFAT\t\t1"
-    )
-    assert not (dest / "test_apps").exists()
+    _copy_fatfs_with_exfat(source, dest)
+    assert _files(dest) == {
+        "src/ff.c": "old",
+        "src/ffconf.h": FFCONF.replace(
+            "#define FF_FS_EXFAT\t\t0", "#define FF_FS_EXFAT\t\t1"
+        ),
+    }
     assert (source / "src" / "ffconf.h").read_text(encoding="utf-8") == FFCONF
 
 
-@pytest.mark.parametrize(
-    ("version", "copied_again"), [("6.1.1", False), ("6.2.0", True)]
-)
-def test_copy_is_kept_until_the_idf_version_changes(
-    source: Path, tmp_path: Path, version: str, copied_again: bool
-) -> None:
+def test_copy_follows_the_source(source: Path, tmp_path: Path) -> None:
+    """A changed ESP-IDF checkout is picked up, and unchanged files are not written again."""
     dest = tmp_path / "build" / "exfat" / "fatfs"
-    _copy_fatfs_with_exfat(source, dest, "6.1.1")
-    (dest / "old").touch()
-    _copy_fatfs_with_exfat(source, dest, version)
-    assert (dest / "old").exists() is not copied_again
+    _copy_fatfs_with_exfat(source, dest)
+    os.utime(dest / "src" / "ffconf.h", (0, 0))
+    (dest / "src" / "removed.c").touch()
+    (source / "src" / "ff.c").write_text("new", encoding="utf-8")
+    _copy_fatfs_with_exfat(source, dest)
+    assert (dest / "src" / "ff.c").read_text(encoding="utf-8") == "new"
+    assert not (dest / "src" / "removed.c").exists()
+    assert (dest / "src" / "ffconf.h").stat().st_mtime == 0
 
 
-def test_unknown_ffconf_fails_every_time(source: Path, tmp_path: Path) -> None:
+def test_unknown_ffconf_fails(source: Path, tmp_path: Path) -> None:
     (source / "src" / "ffconf.h").write_text("", encoding="utf-8")
-    dest = tmp_path / "build" / "exfat" / "fatfs"
-    for _ in range(2):
-        with pytest.raises(EsphomeError, match="Cannot turn on exFAT"):
-            _copy_fatfs_with_exfat(source, dest, "6.1.1")
+    with pytest.raises(EsphomeError, match="Cannot turn on exFAT"):
+        _copy_fatfs_with_exfat(source, tmp_path / "fatfs")
 
 
 @pytest.mark.parametrize("exfat", [True, False])
@@ -71,3 +85,9 @@ def test_exfat_needs_the_esp_idf_toolchain(exfat: bool) -> None:
 def test_exfat_passes_with_the_esp_idf_toolchain() -> None:
     CORE.toolchain = Toolchain.ESP_IDF
     _validate_exfat({CONF_EXFAT: True})
+
+
+def test_exfat_needs_long_file_names() -> None:
+    CORE.data[KEY_ESP32] = {KEY_SDKCONFIG_OPTIONS: {"CONFIG_FATFS_LFN_NONE": True}}
+    with pytest.raises(EsphomeError, match="needs long file names"):
+        asyncio.run(_enable_exfat())
