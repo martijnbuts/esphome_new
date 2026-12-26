@@ -1,0 +1,54 @@
+# ESP-IDF's fatfs component with exFAT turned on, which ESP-IDF has no option for. This file is the CMakeLists.txt of a
+# component that takes the place of the original. It runs at configure time, once ESP-IDF is installed, and builds a
+# copy of the original with a few lines changed.
+
+set(exfat_source "$ENV{IDF_PATH}/components/fatfs")
+
+# Write a file of the original with changes. replacements holds pairs of a regular expression and its replacement,
+# and each of them must match.
+function(exfat_patch name output)
+  file(READ "${exfat_source}/${name}" content)
+  while(ARGN)
+    list(POP_FRONT ARGN match replacement)
+    string(REGEX REPLACE "${match}" "${replacement}" changed "${content}")
+    if(changed STREQUAL content)
+      message(FATAL_ERROR "Cannot turn on exFAT: '${match}' not found in ${exfat_source}/${name}")
+    endif()
+    set(content "${changed}")
+  endwhile()
+  set(old "")
+  if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/${output}")
+    file(READ "${CMAKE_CURRENT_LIST_DIR}/${output}" old)
+  endif()
+  # Only when it differs, or everything that includes it is built again each time
+  if(NOT content STREQUAL old)
+    file(WRITE "${CMAKE_CURRENT_LIST_DIR}/${output}" "${content}")
+  endif()
+  if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${exfat_source}/${name}")
+  endif()
+endfunction()
+
+file(GLOB_RECURSE exfat_files RELATIVE "${exfat_source}"
+  "${exfat_source}/diskio/*" "${exfat_source}/port/*" "${exfat_source}/src/*" "${exfat_source}/vfs/*")
+list(REMOVE_ITEM exfat_files "src/ff.c" "src/ffconf.h")
+foreach(exfat_file IN LISTS exfat_files)
+  # Copies only a file that differs
+  configure_file("${exfat_source}/${exfat_file}" "${CMAKE_CURRENT_LIST_DIR}/${exfat_file}" COPYONLY)
+endforeach()
+
+# exFAT media can have a GPT partition table, which FatFs reads only with 64-bit block numbers. Formatting keeps making
+# an MBR, which more devices read, on media of any size.
+exfat_patch("src/ffconf.h" "src/ffconf.h"
+  "(#define[ \t]+FF_FS_EXFAT[ \t]+)0" "\\11"
+  "(#define[ \t]+FF_LBA64[ \t]+)0" "\\11"
+  "(#define[ \t]+FF_MIN_GPT[ \t]+)0x10000000" "\\10x100000000")
+
+# The disk drivers of ESP-IDF fill in only the lower half of a 64-bit number of blocks
+exfat_patch("src/ff.c" "src/ff.c"
+  "\tLBA_t sz_drv" "\tLBA_t sz_drv = 0"
+  "\tLBA_t sz_vol" "\tLBA_t sz_vol = 0")
+
+exfat_patch("CMakeLists.txt" "fatfs.cmake"
+  "idf_component_register\\(" "idf_component_register(KCONFIG \"${exfat_source}/Kconfig\"\n                       ")
+include("${CMAKE_CURRENT_LIST_DIR}/fatfs.cmake")

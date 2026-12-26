@@ -1,85 +1,165 @@
 """Tests for the exfat option of the fatfs filesystem platform."""
 
 import asyncio
+from collections.abc import Callable
 import os
 from pathlib import Path
+import shutil
+import subprocess
+from unittest.mock import patch
 
 import pytest
 
-from esphome.components.esp32 import KEY_ESP32, KEY_SDKCONFIG_OPTIONS
+from esphome.components import fatfs
+from esphome.components.esp32 import (
+    KEY_COMPONENTS,
+    KEY_ESP32,
+    KEY_EXTRA_BUILD_FILES,
+    KEY_PATH,
+    KEY_SDKCONFIG_OPTIONS,
+)
 from esphome.components.fatfs.filesystem import (
     CONF_EXFAT,
-    _copy_fatfs_with_exfat,
-    _enable_exfat,
+    _check_long_file_names,
     _validate_exfat,
 )
 import esphome.config_validation as cv
 from esphome.const import Toolchain
 from esphome.core import CORE, EsphomeError
 
+EXFAT_CMAKE = Path(fatfs.__file__).parent / "exfat.cmake"
+
 FFCONF = """#define FF_USE_TRIM\t\t1
 #define FF_LBA64\t\t0
 #define FF_MIN_GPT\t\t0x10000000
 #define FF_FS_EXFAT\t\t0
-/* FF_FS_EXFAT 0 */
+/* FF_FS_EXFAT == 0; */
 """
 FFCONF_EXFAT = """#define FF_USE_TRIM\t\t1
 #define FF_LBA64\t\t1
 #define FF_MIN_GPT\t\t0x100000000
 #define FF_FS_EXFAT\t\t1
-/* FF_FS_EXFAT 0 */
+/* FF_FS_EXFAT == 0; */
 """
+FF_C = "\tLBA_t sz_drv;\n\tLBA_t sz_vol, b_vol;\n"
+FF_C_EXFAT = "\tLBA_t sz_drv = 0;\n\tLBA_t sz_vol = 0, b_vol;\n"
+# What ESP-IDF does with the CMakeLists.txt of a component when it collects the requirements
+RUN = """set(CMAKE_BUILD_EARLY_EXPANSION 1)
+macro(idf_component_register)
+  file(WRITE "${CMAKE_CURRENT_LIST_DIR}/registered" "${ARGN}")
+  return()
+endmacro()
+include("${CMAKE_CURRENT_LIST_DIR}/fatfs/CMakeLists.txt")
+"""
+
+needs_cmake = pytest.mark.skipif(not shutil.which("cmake"), reason="needs cmake")
 
 
 @pytest.fixture
 def source(tmp_path: Path) -> Path:
-    source = tmp_path / "idf" / "fatfs"
-    (source / "src").mkdir(parents=True)
-    (source / "test_apps").mkdir()
-    (source / "test_apps" / "main.c").touch()
-    (source / "src" / "ff.c").write_text("old", encoding="utf-8")
-    (source / "src" / "ffconf.h").write_text(FFCONF, encoding="utf-8")
+    source = tmp_path / "idf" / "components" / "fatfs"
+    for name, content in {
+        "CMakeLists.txt": "idf_component_register(SRCS src/ff.c)\n",
+        "Kconfig": "",
+        "diskio/diskio.c": "disk",
+        "port/freertos/ffsystem.c": "system",
+        "src/ff.c": FF_C,
+        "src/ff.h": "header",
+        "src/ffconf.h": FFCONF,
+        "test_apps/main.c": "",
+        "vfs/vfs_fat.c": "vfs",
+    }.items():
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8", newline="\n")
     return source
 
 
-def _files(path: Path) -> dict[str, str]:
-    return {
-        file.relative_to(path).as_posix(): file.read_text(encoding="utf-8")
-        for file in path.rglob("*")
-        if file.is_file()
-    }
+def _run_cmake(tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    dest = tmp_path / "exfat" / "fatfs"
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copy(EXFAT_CMAKE, dest / "CMakeLists.txt")
+    script = tmp_path / "exfat" / "run.cmake"
+    script.write_text(RUN, encoding="utf-8")
+    return subprocess.run(
+        ["cmake", "-P", str(script)],
+        env={**os.environ, "IDF_PATH": (tmp_path / "idf").as_posix()},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
-def test_copy_changes_only_the_exfat_settings(source: Path, tmp_path: Path) -> None:
-    dest = tmp_path / "build" / "exfat" / "fatfs"
-    _copy_fatfs_with_exfat(source, dest)
-    assert _files(dest) == {
-        "src/ff.c": "old",
-        "src/ffconf.h": FFCONF_EXFAT,
-    }
+@needs_cmake
+def test_cmake_builds_a_changed_copy(source: Path, tmp_path: Path) -> None:
+    result = _run_cmake(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    dest = tmp_path / "exfat" / "fatfs"
+    assert (dest / "src" / "ffconf.h").read_text(encoding="utf-8") == FFCONF_EXFAT
+    assert (dest / "src" / "ff.c").read_text(encoding="utf-8") == FF_C_EXFAT
+    for name in ("diskio/diskio.c", "port/freertos/ffsystem.c", "vfs/vfs_fat.c"):
+        assert (dest / name).read_text(encoding="utf-8") == (source / name).read_text(
+            encoding="utf-8"
+        )
+    assert not (dest / "test_apps").exists()
+    registered = (dest / "registered").read_text(encoding="utf-8")
+    assert registered == f"KCONFIG;{(source / 'Kconfig').as_posix()};SRCS;src/ff.c"
+    # The original stays as it was
     assert (source / "src" / "ffconf.h").read_text(encoding="utf-8") == FFCONF
 
 
-def test_copy_follows_the_source(source: Path, tmp_path: Path) -> None:
-    """A changed ESP-IDF checkout is picked up, and unchanged files are not written again."""
-    dest = tmp_path / "build" / "exfat" / "fatfs"
-    _copy_fatfs_with_exfat(source, dest)
-    os.utime(dest / "src" / "ffconf.h", (0, 0))
-    (dest / "src" / "removed.c").touch()
-    (source / "src" / "ff.c").write_text("new", encoding="utf-8")
-    _copy_fatfs_with_exfat(source, dest)
-    assert (dest / "src" / "ff.c").read_text(encoding="utf-8") == "new"
-    assert not (dest / "src" / "removed.c").exists()
-    assert (dest / "src" / "ffconf.h").stat().st_mtime == 0
+@needs_cmake
+def test_cmake_follows_the_source(source: Path, tmp_path: Path) -> None:
+    """A changed ESP-IDF is picked up, and unchanged files are not written again."""
+    _run_cmake(tmp_path)
+    dest = tmp_path / "exfat" / "fatfs" / "src"
+    os.utime(dest / "ffconf.h", (0, 0))
+    os.utime(dest / "ff.c", (0, 0))
+    (source / "src" / "ff.h").write_text("new header", encoding="utf-8")
+    assert _run_cmake(tmp_path).returncode == 0
+    assert (dest / "ff.h").read_text(encoding="utf-8") == "new header"
+    assert (dest / "ffconf.h").stat().st_mtime == 0
+    assert (dest / "ff.c").stat().st_mtime == 0
 
 
-@pytest.mark.parametrize("line", ["FF_FS_EXFAT", "FF_LBA64", "FF_MIN_GPT"])
-def test_unknown_ffconf_fails(source: Path, tmp_path: Path, line: str) -> None:
-    (source / "src" / "ffconf.h").write_text(
-        FFCONF.replace(f"#define {line}", "#define OTHER"), encoding="utf-8"
-    )
-    with pytest.raises(EsphomeError, match="Cannot turn on exFAT"):
-        _copy_fatfs_with_exfat(source, tmp_path / "fatfs")
+@needs_cmake
+@pytest.mark.parametrize(
+    ("name", "line"),
+    [
+        ("src/ffconf.h", "FF_FS_EXFAT\t\t0"),
+        ("src/ffconf.h", "FF_LBA64\t\t0"),
+        ("src/ffconf.h", "FF_MIN_GPT\t\t0x10000000"),
+        ("src/ff.c", "sz_drv"),
+        ("src/ff.c", "sz_vol"),
+    ],
+)
+def test_cmake_stops_when_a_line_is_missing(
+    source: Path, tmp_path: Path, name: str, line: str
+) -> None:
+    path = source / name
+    text = path.read_text(encoding="utf-8")
+    assert line in text
+    path.write_text(text.replace(line, "other"), encoding="utf-8")
+    result = _run_cmake(tmp_path)
+    assert result.returncode != 0
+    assert "Cannot turn on exFAT" in result.stderr
+
+
+def test_code_generation_does_not_need_esp_idf(
+    generate_main: Callable[[str], str],
+) -> None:
+    """ESP-IDF is installed at build time, so the code generation only names the files."""
+    with patch("esphome.espidf.toolchain._get_idf_path", side_effect=AssertionError):
+        generate_main("tests/component_tests/fatfs/exfat.yaml")
+
+    dest = CORE.relative_build_path("exfat", "fatfs")
+    assert not dest.exists()
+    data = CORE.data[KEY_ESP32]
+    assert data[KEY_COMPONENTS]["fatfs"][KEY_PATH] == str(dest)
+    files = data[KEY_EXTRA_BUILD_FILES]
+    assert files["exfat/fatfs/CMakeLists.txt"][KEY_PATH] == EXFAT_CMAKE
+    assert data[KEY_SDKCONFIG_OPTIONS]["CONFIG_FATFS_USE_LABEL"] is True
 
 
 @pytest.mark.parametrize("exfat", [True, False])
@@ -102,4 +182,4 @@ def test_exfat_passes_with_the_esp_idf_toolchain() -> None:
 def test_exfat_needs_long_file_names() -> None:
     CORE.data[KEY_ESP32] = {KEY_SDKCONFIG_OPTIONS: {"CONFIG_FATFS_LFN_NONE": True}}
     with pytest.raises(EsphomeError, match="needs long file names"):
-        asyncio.run(_enable_exfat())
+        asyncio.run(_check_long_file_names())
