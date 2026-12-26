@@ -2,7 +2,8 @@
 # component that takes the place of the original. It runs at configure time, once ESP-IDF is installed, and builds a
 # copy of the original with a few lines changed.
 
-set(exfat_source "$ENV{IDF_PATH}/components/fatfs")
+# On Windows the variable has backslashes, which a replacement text takes as escapes
+file(TO_CMAKE_PATH "$ENV{IDF_PATH}/components/fatfs" exfat_source)
 
 # Write a file of the original with changes. replacements holds pairs of a regular expression and its replacement,
 # and each of them must match.
@@ -31,7 +32,7 @@ endfunction()
 
 file(GLOB_RECURSE exfat_files RELATIVE "${exfat_source}"
   "${exfat_source}/diskio/*" "${exfat_source}/port/*" "${exfat_source}/src/*" "${exfat_source}/vfs/*")
-list(REMOVE_ITEM exfat_files "src/ff.c" "src/ffconf.h")
+list(REMOVE_ITEM exfat_files "src/ff.c" "src/ffconf.h" "diskio/diskio_sdmmc.c" "diskio/diskio_bdl.c")
 foreach(exfat_file IN LISTS exfat_files)
   # Copies only a file that differs
   configure_file("${exfat_source}/${exfat_file}" "${CMAKE_CURRENT_LIST_DIR}/${exfat_file}" COPYONLY)
@@ -48,6 +49,14 @@ exfat_patch("src/ffconf.h" "src/ffconf.h"
 exfat_patch("src/ff.c" "src/ff.c"
   "\tLBA_t sz_drv" "\tLBA_t sz_drv = 0"
   "\tLBA_t sz_vol" "\tLBA_t sz_vol = 0")
+
+# They also read the first and last block of a TRIM as 32-bit numbers
+exfat_patch("diskio/diskio_sdmmc.c" "diskio/diskio_sdmmc.c"
+  "\\(DWORD\\*\\)buff" "(LBA_t*)buff")
+if(EXISTS "${exfat_source}/diskio/diskio_bdl.c")  # Not in older versions of ESP-IDF
+  exfat_patch("diskio/diskio_bdl.c" "diskio/diskio_bdl.c"
+    "(_sector = \\*\\(\\()DWORD" "\\1LBA_t")
+endif()
 
 exfat_patch("CMakeLists.txt" "fatfs.cmake"
   "idf_component_register\\(" "idf_component_register(KCONFIG \"${exfat_source}/Kconfig\"\n                       ")

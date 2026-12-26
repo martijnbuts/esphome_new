@@ -43,6 +43,16 @@ FFCONF_EXFAT = """#define FF_USE_TRIM\t\t1
 """
 FF_C = "\tLBA_t sz_drv;\n\tLBA_t sz_vol, b_vol;\n"
 FF_C_EXFAT = "\tLBA_t sz_drv = 0;\n\tLBA_t sz_vol = 0, b_vol;\n"
+SDMMC = "*((DWORD*) buff) = capacity;\ntrim(*((DWORD*)buff), *((DWORD*)buff + 1));\n"
+SDMMC_EXFAT = (
+    "*((DWORD*) buff) = capacity;\ntrim(*((LBA_t*)buff), *((LBA_t*)buff + 1));\n"
+)
+BDL = (
+    "DWORD start_sector = *((DWORD *)buff);\nDWORD end_sector = *((DWORD *)buff + 1);\n"
+)
+BDL_EXFAT = (
+    "DWORD start_sector = *((LBA_t *)buff);\nDWORD end_sector = *((LBA_t *)buff + 1);\n"
+)
 # What ESP-IDF does with the CMakeLists.txt of a component when it collects the requirements
 RUN = """set(CMAKE_BUILD_EARLY_EXPANSION 1)
 macro(idf_component_register)
@@ -62,6 +72,8 @@ def source(tmp_path: Path) -> Path:
         "CMakeLists.txt": "idf_component_register(SRCS src/ff.c)\n",
         "Kconfig": "",
         "diskio/diskio.c": "disk",
+        "diskio/diskio_bdl.c": BDL,
+        "diskio/diskio_sdmmc.c": SDMMC,
         "port/freertos/ffsystem.c": "system",
         "src/ff.c": FF_C,
         "src/ff.h": "header",
@@ -83,7 +95,7 @@ def _run_cmake(tmp_path: Path) -> subprocess.CompletedProcess[str]:
     script.write_text(RUN, encoding="utf-8")
     return subprocess.run(
         ["cmake", "-P", str(script)],
-        env={**os.environ, "IDF_PATH": (tmp_path / "idf").as_posix()},
+        env={**os.environ, "IDF_PATH": str(tmp_path / "idf")},
         capture_output=True,
         text=True,
         check=False,
@@ -96,8 +108,13 @@ def test_cmake_builds_a_changed_copy(source: Path, tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
     dest = tmp_path / "exfat" / "fatfs"
-    assert (dest / "src" / "ffconf.h").read_text(encoding="utf-8") == FFCONF_EXFAT
-    assert (dest / "src" / "ff.c").read_text(encoding="utf-8") == FF_C_EXFAT
+    for name, content in {
+        "src/ffconf.h": FFCONF_EXFAT,
+        "src/ff.c": FF_C_EXFAT,
+        "diskio/diskio_bdl.c": BDL_EXFAT,
+        "diskio/diskio_sdmmc.c": SDMMC_EXFAT,
+    }.items():
+        assert (dest / name).read_text(encoding="utf-8") == content
     for name in ("diskio/diskio.c", "port/freertos/ffsystem.c", "vfs/vfs_fat.c"):
         assert (dest / name).read_text(encoding="utf-8") == (source / name).read_text(
             encoding="utf-8"
@@ -132,6 +149,8 @@ def test_cmake_follows_the_source(source: Path, tmp_path: Path) -> None:
         ("src/ffconf.h", "FF_MIN_GPT\t\t0x10000000"),
         ("src/ff.c", "sz_drv"),
         ("src/ff.c", "sz_vol"),
+        ("diskio/diskio_bdl.c", "_sector = *((DWORD"),
+        ("diskio/diskio_sdmmc.c", "(DWORD*)buff"),
     ],
 )
 def test_cmake_stops_when_a_line_is_missing(
@@ -144,6 +163,14 @@ def test_cmake_stops_when_a_line_is_missing(
     result = _run_cmake(tmp_path)
     assert result.returncode != 0
     assert "Cannot turn on exFAT" in result.stderr
+
+
+@needs_cmake
+def test_cmake_without_the_block_device_driver(source: Path, tmp_path: Path) -> None:
+    """Older versions of ESP-IDF do not have this file."""
+    (source / "diskio" / "diskio_bdl.c").unlink()
+    result = _run_cmake(tmp_path)
+    assert result.returncode == 0, result.stderr
 
 
 def test_code_generation_does_not_need_esp_idf(
