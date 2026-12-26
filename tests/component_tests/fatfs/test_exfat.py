@@ -17,7 +17,18 @@ import esphome.config_validation as cv
 from esphome.const import Toolchain
 from esphome.core import CORE, EsphomeError
 
-FFCONF = "#define FF_LBA64\t\t0\n#define FF_FS_EXFAT\t\t0\n/* FF_FS_EXFAT 0 */\n"
+FFCONF = """#define FF_USE_TRIM\t\t1
+#define FF_LBA64\t\t0
+#define FF_MIN_GPT\t\t0x10000000
+#define FF_FS_EXFAT\t\t0
+/* FF_FS_EXFAT 0 */
+"""
+FFCONF_EXFAT = """#define FF_USE_TRIM\t\t1
+#define FF_LBA64\t\t1
+#define FF_MIN_GPT\t\t0x100000000
+#define FF_FS_EXFAT\t\t1
+/* FF_FS_EXFAT 0 */
+"""
 
 
 @pytest.fixture
@@ -39,14 +50,12 @@ def _files(path: Path) -> dict[str, str]:
     }
 
 
-def test_copy_turns_on_only_exfat(source: Path, tmp_path: Path) -> None:
+def test_copy_changes_only_the_exfat_settings(source: Path, tmp_path: Path) -> None:
     dest = tmp_path / "build" / "exfat" / "fatfs"
     _copy_fatfs_with_exfat(source, dest)
     assert _files(dest) == {
         "src/ff.c": "old",
-        "src/ffconf.h": FFCONF.replace(
-            "#define FF_FS_EXFAT\t\t0", "#define FF_FS_EXFAT\t\t1"
-        ),
+        "src/ffconf.h": FFCONF_EXFAT,
     }
     assert (source / "src" / "ffconf.h").read_text(encoding="utf-8") == FFCONF
 
@@ -64,8 +73,11 @@ def test_copy_follows_the_source(source: Path, tmp_path: Path) -> None:
     assert (dest / "src" / "ffconf.h").stat().st_mtime == 0
 
 
-def test_unknown_ffconf_fails(source: Path, tmp_path: Path) -> None:
-    (source / "src" / "ffconf.h").write_text("", encoding="utf-8")
+@pytest.mark.parametrize("line", ["FF_FS_EXFAT", "FF_LBA64", "FF_MIN_GPT"])
+def test_unknown_ffconf_fails(source: Path, tmp_path: Path, line: str) -> None:
+    (source / "src" / "ffconf.h").write_text(
+        FFCONF.replace(f"#define {line}", "#define OTHER"), encoding="utf-8"
+    )
     with pytest.raises(EsphomeError, match="Cannot turn on exFAT"):
         _copy_fatfs_with_exfat(source, tmp_path / "fatfs")
 

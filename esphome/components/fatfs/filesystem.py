@@ -28,6 +28,14 @@ CONF_EXFAT = "exfat"
 
 _TEST_DIRS = ("host_test", "test_apps")
 
+# Media sold or formatted as exFAT can have a GPT partition table, which FatFs reads only with 64-bit block numbers.
+# Formatting keeps making an MBR, which more devices read, on media of any size.
+_EXFAT_SETTINGS = {
+    "FF_FS_EXFAT": "1",
+    "FF_LBA64": "1",
+    "FF_MIN_GPT": "0x100000000",
+}
+
 
 def _validate_exfat(config: ConfigType) -> ConfigType:
     if config[CONF_EXFAT] and not CORE.using_toolchain_esp_idf:
@@ -65,14 +73,16 @@ async def _set_lock_count() -> None:
 def _copy_fatfs_with_exfat(source: Path, dest: Path) -> None:
     """Make dest a copy of ESP-IDF's fatfs component with exFAT on, writing only files that differ."""
     config_header = Path("src", "ffconf.h")
-    text, count = re.subn(
-        r"^(#define\s+FF_FS_EXFAT\s+)0\b",
-        r"\g<1>1",
-        (source / config_header).read_text(encoding="utf-8"),
-        flags=re.MULTILINE,
-    )
-    if count != 1:
-        raise EsphomeError(f"Cannot turn on exFAT in {source / config_header}")
+    text = (source / config_header).read_text(encoding="utf-8")
+    for name, value in _EXFAT_SETTINGS.items():
+        text, count = re.subn(
+            rf"^(#define\s+{name}\s+)\w+",
+            rf"\g<1>{value}",
+            text,
+            flags=re.MULTILINE,
+        )
+        if count != 1:
+            raise EsphomeError(f"Cannot turn on exFAT in {source / config_header}")
     write_file_if_changed(dest / config_header, text)
     keep = {config_header}
     for path in source.rglob("*"):
