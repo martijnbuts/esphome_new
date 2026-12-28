@@ -264,8 +264,18 @@ esp_err_t USBHID::start_reading(HIDInterface &interface) {
     if (descriptor == nullptr)
       return ESP_FAIL;
     interface.media.fields.clear();
+    for (size_t i = 0; i < length; i += 32) {
+      char line[32 * 3 + 1]{};
+      for (size_t j = i; j != std::min(length, i + 32); j++)
+        snprintf(line + (j - i) * 3, 4, "%02X ", descriptor[j]);
+      ESP_LOGI(TAG, "DESC %p %3u: %s", interface.handle, (unsigned) i, line);
+    }
     if (!parse_media_fields({descriptor, length}, interface.media.fields)) {
       ESP_LOGD(TAG, "Not all media keys can be read");
+    }
+    for (const auto &field : interface.media.fields) {
+      ESP_LOGI(TAG, "FIELD id %u bit %u size %u usage 0x%03X values %u-%u", field.report_id, field.bit_offset,
+               field.bit_size, field.usage, field.first, field.last);
     }
     if (interface.media.fields.empty())
       return ESP_ERR_NOT_SUPPORTED;
@@ -395,6 +405,10 @@ void USBHID::toggle_lock_(uint8_t lock) {
 
 #ifdef USE_USB_HID_MEDIA_KEYS
 void USBHID::handle_media_(HIDInterface &interface, std::span<const uint8_t> report) {
+  char line[16 * 3 + 1]{};
+  for (size_t j = 0; j != std::min<size_t>(report.size(), 16); j++)
+    snprintf(line + j * 3, 4, "%02X ", report[j]);
+  ESP_LOGI(TAG, "RAW %p %u: %s", interface.handle, (unsigned) report.size(), line);
   compare_media_report(interface.media, report,
                        [this](uint16_t usage, bool pressed) { this->media_key_changed_(usage, pressed); });
 }
