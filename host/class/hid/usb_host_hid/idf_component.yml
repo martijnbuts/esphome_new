@@ -8,7 +8,7 @@ repository_info:
   path: "host/class/hid/usb_host_hid"
 dependencies:
   idf: ">=5.0"
-  usb:
+  espressif/usb:
     version: "^1.0.0"
     public: true
     override_path: "../../../usb"
