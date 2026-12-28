@@ -2,7 +2,10 @@
 
 namespace esphome::usb_hid {
 
+static constexpr uint16_t USAGE_PAGE_KEYBOARD = 0x07;
 static constexpr uint16_t USAGE_PAGE_CONSUMER = 0x0C;
+static constexpr uint32_t USAGE_LEFT_CONTROL = (USAGE_PAGE_KEYBOARD << 16) | 0xE0;
+static constexpr uint32_t USAGE_NO_KEY = USAGE_PAGE_KEYBOARD << 16;
 static constexpr uint8_t LONG_ITEM = 0xFE;
 static constexpr size_t MAX_USAGES = 32;
 static constexpr size_t MAX_REPORT_IDS = 16;
@@ -83,6 +86,10 @@ class MediaFieldParser {
     return true;
   }
 
+  bool sends_boot_reports() const {
+    return this->boot_modifiers_ && this->boot_keys_ && this->lengths_.size() == 1 && this->lengths_[0].report_id == 0;
+  }
+
  protected:
   bool item_(uint8_t item, uint32_t value, size_t size) {
     auto &globals = this->globals_;
@@ -151,6 +158,13 @@ class MediaFieldParser {
     if ((flags & INPUT_CONSTANT) != 0)
       return true;
     const bool variable = (flags & INPUT_VARIABLE) != 0;
+    // Eight modifiers, a reserved byte and six key codes
+    if (variable && start == 0 && globals.report_size == 1 && globals.report_count == 8 &&
+        this->locals_.usage_min == USAGE_LEFT_CONTROL)
+      this->boot_modifiers_ = true;
+    if (!variable && start == 16 && globals.report_size == 8 && globals.report_count == 6 && globals.logical_min == 0 &&
+        this->locals_.usage_min == USAGE_NO_KEY)
+      this->boot_keys_ = true;
     return variable ? this->variable_(start) : this->array_(start);
   }
 
@@ -235,12 +249,20 @@ class MediaFieldParser {
   Globals pushed_;
   Locals locals_;
   StaticVector<ReportLength, MAX_REPORT_IDS> lengths_;
+  bool boot_modifiers_{false};
+  bool boot_keys_{false};
 };
 
 }  // namespace
 
 bool parse_media_fields(std::span<const uint8_t> descriptor, StaticVector<MediaField, MAX_MEDIA_FIELDS> &fields) {
   return MediaFieldParser(fields).parse(descriptor);
+}
+
+bool sends_boot_reports(std::span<const uint8_t> descriptor) {
+  StaticVector<MediaField, MAX_MEDIA_FIELDS> fields;
+  MediaFieldParser parser(fields);
+  return parser.parse(descriptor) && parser.sends_boot_reports();
 }
 
 uint16_t pressed_media_usage(const MediaField &field, std::span<const uint8_t> report) {

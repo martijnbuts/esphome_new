@@ -272,7 +272,17 @@ esp_err_t USBHID::start_reading(HIDInterface &interface) {
   } else
 #endif
   {
-    const esp_err_t err = hid_class_request_set_protocol(interface.handle, HID_REPORT_PROTOCOL_BOOT);
+    hid_report_protocol_t protocol = HID_REPORT_PROTOCOL_BOOT;
+#ifdef USE_USB_HID_MEDIA_KEYS
+    // Some keyboards turn their media keys off in the boot protocol
+    if (interface.protocol == HID_PROTOCOL_KEYBOARD) {
+      size_t length = 0;
+      const uint8_t *descriptor = hid_host_get_report_descriptor(interface.handle, &length);
+      if (descriptor != nullptr && sends_boot_reports({descriptor, length}))
+        protocol = HID_REPORT_PROTOCOL_REPORT;
+    }
+#endif
+    const esp_err_t err = hid_class_request_set_protocol(interface.handle, protocol);
     if (err != ESP_OK)
       return err;
     // Report changes only; optional for a device, so an error does not matter

@@ -40,6 +40,9 @@ struct MediaKeys {
  */
 bool parse_media_fields(std::span<const uint8_t> descriptor, StaticVector<MediaField, MAX_MEDIA_FIELDS> &fields);
 
+/// Whether a keyboard sends the same reports in the report protocol as in the boot protocol
+bool sends_boot_reports(std::span<const uint8_t> descriptor);
+
 /// The usage of the key that is pressed in this field, 0 for none
 uint16_t pressed_media_usage(const MediaField &field, std::span<const uint8_t> report);
 

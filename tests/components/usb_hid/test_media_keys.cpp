@@ -82,6 +82,28 @@ TEST(MediaKeys, OtherKeysAreIgnored) {
   EXPECT_TRUE(keys.fields.empty());
 }
 
+// The keyboard in appendix E.6 of the HID specification, which sends the same reports in both protocols
+static const Bytes BOOT_KEYBOARD_DESCRIPTOR = {
+    0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,
+    0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x95, 0x05, 0x75, 0x01,
+    0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91, 0x01, 0x95, 0x06,
+    0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xC0,
+};
+
+TEST(MediaKeys, SendsBootReports) {
+  EXPECT_TRUE(sends_boot_reports(BOOT_KEYBOARD_DESCRIPTOR));
+  EXPECT_FALSE(sends_boot_reports(ARRAY_DESCRIPTOR));
+  EXPECT_FALSE(sends_boot_reports({}));
+  // With a report ID, the keys are one byte further
+  Bytes with_report_id = BOOT_KEYBOARD_DESCRIPTOR;
+  with_report_id.insert(with_report_id.begin() + 6, {0x85, 0x01});
+  EXPECT_FALSE(sends_boot_reports(with_report_id));
+  // Without the reserved byte, the keys are one byte earlier
+  Bytes without_reserved = BOOT_KEYBOARD_DESCRIPTOR;
+  without_reserved.erase(without_reserved.begin() + 22, without_reserved.begin() + 28);
+  EXPECT_FALSE(sends_boot_reports(without_reserved));
+}
+
 TEST(MediaKeys, DamagedDescriptors) {
   const Bytes cases[] = {
       {0x05},                                                  // Ends in an item
