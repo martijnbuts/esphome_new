@@ -2,8 +2,10 @@
 
 #include "esphome/core/defines.h"
 
-#if defined(USE_ESP32_VARIANT_ESP32P4) || defined(USE_ESP32_VARIANT_ESP32S2) || defined(USE_ESP32_VARIANT_ESP32S3)
+#if defined(USE_ESP32_VARIANT_ESP32P4) || defined(USE_ESP32_VARIANT_ESP32S2) || defined(USE_ESP32_VARIANT_ESP32S3) || \
+    defined(USE_ESP32_VARIANT_ESP32S31) || defined(USE_ESP32_VARIANT_ESP32H4)
 
+#include <array>
 #include <atomic>
 #include <memory>
 
@@ -13,19 +15,22 @@
 #include "esphome/components/camera/camera.h"
 #include "esphome/core/component.h"
 #include "esphome/core/helpers.h"
+#include "esphome/core/log.h"
+#include "esphome/core/static_task.h"
 
 #include "usb/uvc_host.h"
 
 namespace esphome::usb_uvc {
 
 /// An MJPEG frame held from the driver; the camera hands it back once every reader has released it.
-class UVCImage : public camera::CameraImage {
+class UVCImage final : public camera::CameraImage {
  public:
   void set_frame(uvc_host_frame_t *frame, uint8_t requesters) {
     this->frame_ = frame;
     this->requesters_ = requesters;
   }
   uvc_host_frame_t *get_frame() const { return this->frame_; }
+  uint8_t get_requesters() const { return this->requesters_; }
 
   uint8_t *get_data_buffer() override { return this->frame_->data; }
   size_t get_data_length() override { return this->frame_->data_len; }
@@ -38,7 +43,7 @@ class UVCImage : public camera::CameraImage {
   uint8_t requesters_{0};
 };
 
-class UVCImageReader : public camera::CameraImageReader {
+class UVCImageReader final : public camera::CameraImageReader {
  public:
   void set_image(std::shared_ptr<camera::CameraImage> image) override;
   size_t available() const override;
@@ -49,6 +54,18 @@ class UVCImageReader : public camera::CameraImageReader {
  protected:
   std::shared_ptr<camera::CameraImage> image_;
   size_t offset_{0};
+};
+
+// USB addresses are 1 to 127
+static constexpr size_t MAX_ADDRESSES = 128;
+
+/// What the worker task is doing with the stream. Only the worker moves it away from STREAMING, CLOSING and OPENING;
+/// the main loop moves it from STREAMING to CLOSING.
+enum class StreamState : uint8_t {
+  STREAM_STATE_IDLE,
+  STREAM_STATE_OPENING,
+  STREAM_STATE_STREAMING,
+  STREAM_STATE_CLOSING,
 };
 
 /// A USB webcam (UVC) streaming MJPEG, as a camera entity.
@@ -85,24 +102,43 @@ class UVCCamera final : public camera::Camera {
   static void driver_event_cb(const uvc_host_driver_event_data_t *event, void *ctx);
   static void stream_event_cb(const uvc_host_stream_event_data_t *event, void *ctx);
   static bool frame_cb(const uvc_host_frame_t *frame, void *ctx);
+  static void worker_task(void *param);
 
-  void log_formats_(uint8_t address, size_t count);
-  void open_stream_(uint8_t address);
+  /// Returns true when opening failed and is worth another attempt.
+  bool open_stream_(uint8_t address);
   void close_stream_();
+  /// Returns false when the device has no camera with this index.
+  bool log_formats_(uint8_t address, uint8_t index);
+  void release_image_();
+#if ESPHOME_LOG_LEVEL >= ESPHOME_LOG_LEVEL_VERBOSE
+  void log_stats_();
+  uint32_t stats_frames_{0};
+  uint32_t stats_bytes_{0};
+#endif
   bool has_requested_image_() const { return this->single_requesters_ != 0 || this->stream_requesters_ != 0; }
 
-  uvc_host_stream_hdl_t stream_{nullptr};
-  QueueHandle_t frame_queue_{nullptr};
+  /// The lowest address of a camera that was not tried yet, 0 when there is none
+  uint8_t take_connected_address_();
+
+  StaticTask worker_;
   std::shared_ptr<UVCImage> reusable_image_;
   std::shared_ptr<UVCImage> current_image_;
   camera::CameraListener **listeners_{nullptr};
+  QueueHandle_t frame_queue_{nullptr};
+  uvc_host_stream_hdl_t stream_{nullptr};
+  uvc_host_frame_info_t *formats_{nullptr};
   uint32_t idle_update_interval_;
   uint32_t last_request_{0};
   uint32_t last_idle_request_{0};
   uint32_t frames_published_{0};
+  uint32_t bytes_published_{0};
   std::atomic<uint32_t> transfer_errors_{0};
   std::atomic<uint32_t> overflows_{0};
   std::atomic<uint32_t> underflows_{0};
+  /// One bit for each address of a camera that arrived and was not tried yet
+  std::array<std::atomic<uint32_t>, MAX_ADDRESSES / 32> connected_addresses_{};
+  /// Why the last attempt to open the stream failed, for the main loop to log
+  std::atomic<esp_err_t> open_error_{ESP_OK};
   uint16_t vid_;
   uint16_t pid_;
   uint16_t width_;
@@ -110,16 +146,15 @@ class UVCCamera final : public camera::Camera {
   uint8_t framerate_;
   uint8_t frame_buffers_;
   uint8_t listener_count_{0};
+  /// Who the requested frame is for: streams and single images, and the single images alone
   uint8_t pending_requesters_{0};
-  uint8_t stream_address_{0};
-  /// Set by the driver task: the address of a camera that arrived, 0 when none is waiting
-  std::atomic<uint8_t> connected_address_{0};
-  std::atomic<size_t> connected_formats_{0};
-  std::atomic<bool> disconnected_{false};
+  uint8_t pending_single_requesters_{0};
+  std::atomic<StreamState> state_{StreamState::STREAM_STATE_IDLE};
   std::atomic<uint8_t> single_requesters_{0};
   std::atomic<uint8_t> stream_requesters_{0};
   /// Set by the main loop to ask for one frame, cleared by the frame callback when it keeps one
   std::atomic<bool> frame_wanted_{false};
+  std::atomic<bool> disconnected_{false};
 };
 
 }  // namespace esphome::usb_uvc
