@@ -2,7 +2,7 @@
 
 from esphome import automation
 import esphome.codegen as cg
-from esphome.components import esp32, key_provider
+from esphome.components import esp32, key_provider, usb_host
 import esphome.config_validation as cv
 from esphome.types import ConfigType
 
@@ -84,7 +84,13 @@ CONFIG_SCHEMA = cv.Schema(
 
 
 async def to_code(config: ConfigType) -> None:
-    esp32.add_idf_component(name="espressif/usb_host_hid", ref=USB_HOST_HID_VERSION)
+    # TEST ONLY: same commit as usb_host of p4-dual-host-poc, so both use the patched espressif/usb
+    esp32.add_idf_component(
+        name="espressif/usb_host_hid",
+        repo=usb_host.ESP_USB_REPO,
+        ref=usb_host.ESP_USB_REF,
+        path="host/class/hid/usb_host_hid",
+    )
     if CONF_ON_MEDIA_KEY_PRESS in config or CONF_ON_MEDIA_KEY_RELEASE in config:
         cg.add_define("USE_USB_HID_MEDIA_KEYS")
     var = await cg.new_component(config)
