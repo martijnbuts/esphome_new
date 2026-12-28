@@ -8,6 +8,14 @@ usb_hid:
     - logger.log:
         format: "Key %u released, modifiers %u"
         args: [x, modifiers]
+  on_media_key_press:
+    - logger.log:
+        format: "Media key 0x%03X pressed"
+        args: [x]
+  on_media_key_release:
+    - logger.log:
+        format: "Media key 0x%03X released"
+        args: [x]
   on_mouse_move:
     - logger.log:
         format: "Mouse moved %d, %d"

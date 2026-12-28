@@ -20,11 +20,19 @@ static constexpr uint32_t FAST_LOOP_MS = 1000;
 static constexpr uint32_t RESTART_DELAY_MS = 500;
 
 static constexpr uint8_t SETUP_ATTEMPTS = 3;
+static constexpr size_t MAX_MEDIA_REPORT_SIZE = 64;
 /// Read errors in a row after which a device is given up
 static constexpr uint8_t MAX_RESTARTS = 5;
 
 static const LogString *protocol_name(hid_protocol_t protocol) {
-  return protocol == HID_PROTOCOL_KEYBOARD ? LOG_STR("Keyboard") : LOG_STR("Mouse");
+  switch (protocol) {
+    case HID_PROTOCOL_KEYBOARD:
+      return LOG_STR("Keyboard");
+    case HID_PROTOCOL_MOUSE:
+      return LOG_STR("Mouse");
+    default:
+      return LOG_STR("Media keys");
+  }
 }
 
 void USBHID::setup() {
@@ -80,6 +88,18 @@ void USBHID::interface_event_cb(hid_host_device_handle_t handle, hid_host_interf
   USBHID *self = interface->parent;
   switch (event) {
     case HID_HOST_INTERFACE_EVENT_INPUT_REPORT: {
+#ifdef USE_USB_HID_MEDIA_KEYS
+      if (interface->protocol == HID_PROTOCOL_NONE) {
+        std::array<uint8_t, MAX_MEDIA_REPORT_SIZE> media_report;
+        size_t media_length = 0;
+        if (hid_host_device_get_raw_input_report_data(handle, media_report.data(), media_report.size(),
+                                                      &media_length) == ESP_OK) {
+          interface->restarts.store(0);
+          self->handle_media_(*interface, std::span(media_report).first(media_length));
+        }
+        break;
+      }
+#endif
       Report report{};
       size_t length = 0;
       if (hid_host_device_get_raw_input_report_data(handle, report.data(), report.size(), &length) != ESP_OK)
@@ -131,8 +151,18 @@ void USBHID::disconnected_(HIDInterface &interface) {
   hid_host_device_close(interface.handle);
   interface.format_warned = false;
   // An empty report releases what is still pressed
-  this->handle_report_(interface, {});
-  ESP_LOGI(TAG, "%s disconnected", LOG_STR_ARG(protocol_name(interface.protocol)));
+  if (interface.protocol != HID_PROTOCOL_NONE)
+    this->handle_report_(interface, {});
+#ifdef USE_USB_HID_MEDIA_KEYS
+  for (auto &key : interface.media.pressed) {
+    if (key.usage != 0)
+      this->media_key_changed_(key.usage, false);
+    key.usage = 0;
+  }
+#endif
+  if (interface.ready) {
+    ESP_LOGI(TAG, "%s disconnected", LOG_STR_ARG(protocol_name(interface.protocol)));
+  }
   interface.failed.store(false);
   interface.in_use.store(false);
 }
@@ -167,11 +197,16 @@ void USBHID::open_(hid_host_device_handle_t handle) {
     hid_host_dev_params_t params;
     if (hid_host_device_get_params(handle, &params) != ESP_OK || hid_host_get_device_info(handle, &info) != ESP_OK)
       return;  // Gone already
-    const auto protocol = static_cast<hid_protocol_t>(params.proto);
+    auto protocol = static_cast<hid_protocol_t>(params.proto);
     if (params.sub_class != HID_SUBCLASS_BOOT_INTERFACE ||
         (protocol != HID_PROTOCOL_KEYBOARD && protocol != HID_PROTOCOL_MOUSE)) {
+#ifdef USE_USB_HID_MEDIA_KEYS
+      // It can have media keys, which its report descriptor tells
+      protocol = HID_PROTOCOL_NONE;
+#else
       ESP_LOGD(TAG, "Interface %u of %04X:%04X is not a boot keyboard or mouse", params.iface_num, info.VID, info.PID);
       return;
+#endif
     }
     interface = std::find_if(this->interfaces_.begin(), this->interfaces_.end(),
                              [](const HIDInterface &other) { return !other.in_use.load(); });
@@ -190,12 +225,13 @@ void USBHID::open_(hid_host_device_handle_t handle) {
     interface->protocol = protocol;
     interface->connection++;
     interface->restarts.store(0);
+    interface->ready = false;
     interface->gone.store(false);
     interface->busy.store(true);
     interface->in_use.store(true);
   }
   esp_err_t err = start_reading(*interface);
-  for (uint8_t attempt = 1; attempt != SETUP_ATTEMPTS && err != ESP_OK; attempt++) {
+  for (uint8_t attempt = 1; attempt != SETUP_ATTEMPTS && err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED; attempt++) {
     // After a timeout, the driver refuses a new request until the answer to the last one is in
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(RESTART_DELAY_MS));
     if (interface->gone.load())
@@ -203,9 +239,13 @@ void USBHID::open_(hid_host_device_handle_t handle) {
     err = start_reading(*interface);
   }
   if (err == ESP_OK) {
+    interface->ready = true;
     ESP_LOGI(TAG, "%s %04X:%04X connected", LOG_STR_ARG(protocol_name(interface->protocol)), info.VID, info.PID);
     if (interface->protocol == HID_PROTOCOL_KEYBOARD)
       this->write_leds_(*interface);
+  } else if (err == ESP_ERR_NOT_SUPPORTED) {
+    ESP_LOGD(TAG, "%04X:%04X has an interface without keys that are known", info.VID, info.PID);
+    interface->failed.store(true);
   } else if (!interface->gone.load()) {
     ESP_LOGW(TAG, "Setting up %04X:%04X failed: %s. Plug it in again to retry", info.VID, info.PID,
              esp_err_to_name(err));
@@ -216,14 +256,30 @@ void USBHID::open_(hid_host_device_handle_t handle) {
 }
 
 // Worker task
-esp_err_t USBHID::start_reading(const HIDInterface &interface) {
-  esp_err_t err = hid_class_request_set_protocol(interface.handle, HID_REPORT_PROTOCOL_BOOT);
-  if (err != ESP_OK)
-    return err;
-  // Report changes only; optional for a device, so an error does not matter
-  if (interface.protocol == HID_PROTOCOL_KEYBOARD)
-    hid_class_request_set_idle(interface.handle, 0, 0);
-  err = hid_host_device_start(interface.handle);
+esp_err_t USBHID::start_reading(HIDInterface &interface) {
+#ifdef USE_USB_HID_MEDIA_KEYS
+  if (interface.protocol == HID_PROTOCOL_NONE) {
+    size_t length = 0;
+    const uint8_t *descriptor = hid_host_get_report_descriptor(interface.handle, &length);
+    if (descriptor == nullptr)
+      return ESP_FAIL;
+    interface.media.fields.clear();
+    if (!parse_media_fields({descriptor, length}, interface.media.fields)) {
+      ESP_LOGD(TAG, "Not all media keys can be read");
+    }
+    if (interface.media.fields.empty())
+      return ESP_ERR_NOT_SUPPORTED;
+  } else
+#endif
+  {
+    const esp_err_t err = hid_class_request_set_protocol(interface.handle, HID_REPORT_PROTOCOL_BOOT);
+    if (err != ESP_OK)
+      return err;
+    // Report changes only; optional for a device, so an error does not matter
+    if (interface.protocol == HID_PROTOCOL_KEYBOARD)
+      hid_class_request_set_idle(interface.handle, 0, 0);
+  }
+  const esp_err_t err = hid_host_device_start(interface.handle);
   // The driver counts the device as started even when this fails, and would refuse the next attempt
   if (err != ESP_OK)
     hid_host_device_stop(interface.handle);
@@ -336,6 +392,26 @@ void USBHID::toggle_lock_(uint8_t lock) {
     }
   }
 }
+
+#ifdef USE_USB_HID_MEDIA_KEYS
+void USBHID::handle_media_(HIDInterface &interface, std::span<const uint8_t> report) {
+  compare_media_report(interface.media, report,
+                       [this](uint16_t usage, bool pressed) { this->media_key_changed_(usage, pressed); });
+}
+
+void USBHID::media_key_changed_(uint16_t usage, bool pressed) {
+  ESP_LOGV(TAG, "Media key 0x%03X %s", usage, pressed ? LOG_STR_LITERAL("pressed") : LOG_STR_LITERAL("released"));
+  if (pressed) {
+#ifdef USB_HID_ON_MEDIA_KEY_PRESS_COUNT
+    this->media_press_.trigger(usage);
+#endif
+  } else {
+#ifdef USB_HID_ON_MEDIA_KEY_RELEASE_COUNT
+    this->media_release_.trigger(usage);
+#endif
+  }
+}
+#endif
 
 void USBHID::handle_mouse_(const Report &last, const Report &report) {
   const uint8_t changed = last[0] ^ report[0];

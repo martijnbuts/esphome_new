@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -20,6 +21,7 @@
 #include "esphome/core/static_task.h"
 
 #include "boot_protocol.h"
+#include "media_keys.h"
 #include "usb/hid_host.h"
 
 namespace esphome::usb_hid {
@@ -29,7 +31,7 @@ static constexpr size_t MAX_INTERFACES = 8;
 
 class USBHID;
 
-/// A keyboard or mouse interface in use. The worker task takes a free one, the main loop frees it.
+/// An interface of a keyboard or mouse in use. The worker task takes a free one, the main loop frees it.
 struct HIDInterface {
   USBHID *parent{nullptr};
   hid_host_device_handle_t handle{nullptr};
@@ -42,12 +44,18 @@ struct HIDInterface {
   std::atomic<bool> busy{false};
   /// The worker could not set the device up
   std::atomic<bool> failed{false};
+  /// HID_PROTOCOL_NONE for an interface with media keys
   hid_protocol_t protocol{HID_PROTOCOL_NONE};
+  /// The device was set up and logged
+  bool ready{false};
   /// Restarts since the last report
   std::atomic<uint8_t> restarts{0};
   // Main loop only
   bool format_warned{false};
   Report report{};  ///< The last one
+#ifdef USE_USB_HID_MEDIA_KEYS
+  MediaKeys media;
+#endif
 };
 
 enum class HIDRequestType : uint8_t {
@@ -79,6 +87,12 @@ class USBHID final : public Component, public key_provider::KeyProvider {
 #ifdef USB_HID_ON_KEY_RELEASE_COUNT
   void add_on_key_release_automation(Automation<uint8_t, uint8_t> *automation) { this->key_release_.add(automation); }
 #endif
+#ifdef USB_HID_ON_MEDIA_KEY_PRESS_COUNT
+  void add_on_media_key_press_automation(Automation<uint16_t> *automation) { this->media_press_.add(automation); }
+#endif
+#ifdef USB_HID_ON_MEDIA_KEY_RELEASE_COUNT
+  void add_on_media_key_release_automation(Automation<uint16_t> *automation) { this->media_release_.add(automation); }
+#endif
 #ifdef USB_HID_ON_MOUSE_MOVE_COUNT
   void add_on_mouse_move_automation(Automation<int, int> *automation) { this->mouse_move_.add(automation); }
 #endif
@@ -100,8 +114,8 @@ class USBHID final : public Component, public key_provider::KeyProvider {
   static void worker_task(void *param);
 
   void open_(hid_host_device_handle_t handle);
-  /// Set the device up for the boot protocol and start reading
-  static esp_err_t start_reading(const HIDInterface &interface);
+  /// Set the device up and start reading
+  static esp_err_t start_reading(HIDInterface &interface);
   void restart_(HIDInterface &interface, uint32_t connection);
   void set_leds_(HIDInterface &interface, uint32_t connection);
   void write_leds_(const HIDInterface &interface);
@@ -109,6 +123,10 @@ class USBHID final : public Component, public key_provider::KeyProvider {
   void disconnected_(HIDInterface &interface);
 
   void handle_report_(HIDInterface &interface, const Report &report);
+#ifdef USE_USB_HID_MEDIA_KEYS
+  void handle_media_(HIDInterface &interface, std::span<const uint8_t> report);
+  void media_key_changed_(uint16_t usage, bool pressed);
+#endif
   void toggle_lock_(uint8_t lock);
   void handle_mouse_(const Report &last, const Report &report);
   void key_changed_(uint8_t key, uint8_t modifiers, bool pressed);
@@ -134,6 +152,12 @@ class USBHID final : public Component, public key_provider::KeyProvider {
 #endif
 #ifdef USB_HID_ON_KEY_RELEASE_COUNT
   AutomationList<USB_HID_ON_KEY_RELEASE_COUNT, uint8_t, uint8_t> key_release_;
+#endif
+#ifdef USB_HID_ON_MEDIA_KEY_PRESS_COUNT
+  AutomationList<USB_HID_ON_MEDIA_KEY_PRESS_COUNT, uint16_t> media_press_;
+#endif
+#ifdef USB_HID_ON_MEDIA_KEY_RELEASE_COUNT
+  AutomationList<USB_HID_ON_MEDIA_KEY_RELEASE_COUNT, uint16_t> media_release_;
 #endif
 #ifdef USB_HID_ON_MOUSE_MOVE_COUNT
   AutomationList<USB_HID_ON_MOUSE_MOVE_COUNT, int, int> mouse_move_;
