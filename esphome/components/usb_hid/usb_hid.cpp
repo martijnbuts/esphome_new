@@ -134,6 +134,50 @@ void USBHID::interface_event_cb(hid_host_device_handle_t handle, hid_host_interf
   }
 }
 
+void USBHID::debug_step(int step) {
+  this->debug_step_.store(step);
+  ESP_LOGI(TAG, "STEP %d", step);
+  for (auto &interface : this->interfaces_) {
+    if (interface.in_use.load())
+      this->queue_request_(HIDRequestType::HID_REQUEST_TYPE_DEBUG, interface);
+  }
+}
+
+void USBHID::debug_run(HIDInterface &interface, uint32_t connection) {
+  hid_host_dev_info_t info{};
+  {
+    LockGuard lock(this->driver_mutex_);
+    if (!interface.in_use.load() || interface.connection != connection || interface.failed.load())
+      return;
+    hid_host_get_device_info(interface.handle, &info);
+    if (info.VID != 0x045E)
+      return;
+    interface.busy.store(true);
+  }
+  const bool keyboard = interface.protocol == HID_PROTOCOL_KEYBOARD;
+  esp_err_t err = ESP_OK;
+  bool done = true;
+  switch (this->debug_step_.load()) {
+    case 1:
+      if (keyboard) { done = false; } else { err = hid_class_request_set_idle(interface.handle, 0, 0); }
+      break;
+    case 2:
+      if (keyboard) { done = false; } else { err = hid_class_request_set_protocol(interface.handle, HID_REPORT_PROTOCOL_REPORT); }
+      break;
+    case 3:
+      if (keyboard) { err = hid_class_request_set_protocol(interface.handle, HID_REPORT_PROTOCOL_REPORT); } else { done = false; }
+      break;
+    case 4:
+      if (keyboard) { err = hid_class_request_set_protocol(interface.handle, HID_REPORT_PROTOCOL_BOOT); } else { done = false; }
+      break;
+    default:
+      done = false;
+  }
+  interface.busy.store(false);
+  if (done)
+    ESP_LOGI(TAG, "STEP %d on %s: %s", this->debug_step_.load(), keyboard ? "keyboard" : "media", esp_err_to_name(err));
+}
+
 bool USBHID::queue_request_(HIDRequestType type, HIDInterface &interface) {
   const HIDRequest request{
       .handle = interface.handle, .interface = &interface, .connection = interface.connection, .type = type};
@@ -182,6 +226,9 @@ void USBHID::worker_task(void *param) {
         break;
       case HIDRequestType::HID_REQUEST_TYPE_LEDS:
         self->set_leds_(*request.interface, request.connection);
+        break;
+      case HIDRequestType::HID_REQUEST_TYPE_DEBUG:
+        self->debug_run(*request.interface, request.connection);
         break;
     }
   }

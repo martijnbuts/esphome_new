@@ -62,6 +62,7 @@ enum class HIDRequestType : uint8_t {
   HID_REQUEST_TYPE_OPEN,
   HID_REQUEST_TYPE_RESTART,  ///< Start again after a read error
   HID_REQUEST_TYPE_LEDS,
+  HID_REQUEST_TYPE_DEBUG,
 };
 
 struct HIDRequest {
@@ -76,6 +77,9 @@ struct HIDRequest {
 class USBHID final : public Component, public key_provider::KeyProvider {
  public:
   void setup() override;
+  void debug_step(int step);
+  void debug_run(HIDInterface &interface, uint32_t connection);
+  std::atomic<int> debug_step_{0};
   void loop() override;
   void dump_config() override;
   // After usb_host has installed the USB Host Library
