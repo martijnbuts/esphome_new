@@ -79,7 +79,13 @@ FINAL_VALIDATE_SCHEMA = _final_validate
 
 async def to_code(config: ConfigType) -> None:
     cg.add_define("USE_CAMERA")
-    esp32.add_idf_component(name="espressif/usb_host_uvc", ref=USB_HOST_UVC_VERSION)
+    # TEST branch: same commit as usb_host, so the driver uses the patched espressif/usb
+    esp32.add_idf_component(
+        name="espressif/usb_host_uvc",
+        repo=usb_host.ESP_USB_REPO,
+        ref=usb_host.ESP_USB_REF,
+        path="host/class/uvc/usb_host_uvc",
+    )
     width, height = config[CONF_RESOLUTION]
     idle_framerate = config[CONF_IDLE_FRAMERATE]
     var = await cg.new_component(
