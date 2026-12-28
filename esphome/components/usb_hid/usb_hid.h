@@ -123,8 +123,6 @@ class USBHID final : public Component, public key_provider::KeyProvider {
   LazyCallbackManager<void(int, int, int, uint8_t)> pointer_callback_;
   /// The buttons of the last mouse report
   uint8_t buttons_{0};
-  /// A report did not fit in the queue, so a release may be missing
-  std::atomic<bool> events_lost_{false};
 
 #ifdef USB_HID_ON_KEY_PRESS_COUNT
   AutomationList<USB_HID_ON_KEY_PRESS_COUNT, uint8_t, uint8_t> key_press_;
