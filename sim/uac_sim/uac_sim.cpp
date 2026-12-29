@@ -230,7 +230,7 @@ void UacSim::loop() {
     this->t0_ = now;
     return;
   }
-  if (t < 1200)
+  if (this->phase_ != 4 || t < 1200)
     return;
   const bool ok = this->good_since_ == 0 && open_count(false) == 1 && open_count(true) == 1 && bad_calls == 0;
   this->finish_(ok);
