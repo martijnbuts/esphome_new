@@ -11,7 +11,7 @@ class UacSim : public Component {
   float get_setup_priority() const override { return setup_priority::LATE; }
   void set_speaker(speaker::Speaker *s) { this->speaker_ = s; }
   void set_microphone(microphone::Microphone *m) { this->mic_ = m; }
-  void run() { this->case_ = 0; this->rep_ = 0; this->pass_ = 0; this->phase_ = 1; }
+  void run(int first = 0) { this->first_case_ = first; this->case_ = first; this->rep_ = 0; this->pass_ = 0; this->phase_ = 1; }
 
  protected:
   void begin_();
@@ -20,6 +20,7 @@ class UacSim : public Component {
   microphone::Microphone *mic_;
   int phase_{0};
   int case_{0};
+  int first_case_{0};
   int rep_{0};
   int pass_{0};
   uint32_t t0_{0};

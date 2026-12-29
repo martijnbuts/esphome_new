@@ -19,6 +19,8 @@ struct Dev {
 };
 struct Handle {
   int dev{-1};
+  // The connected device this handle was opened for; the slot in devs[] can be reused by a later one.
+  Dev info{};
   bool started{false};
   uac_host_device_event_cb_t cb;
   void *arg;
@@ -61,7 +63,7 @@ static void disconnect(int i) {
       return;
     devs[i].present = false;
     for (auto &h : handles) {
-      if (h.dev == i) {
+      if (h.dev == i && h.info.addr == devs[i].addr) {
         lost = &h;
         cb = h.cb;
         arg = h.arg;
@@ -75,7 +77,7 @@ static int open_count(bool right_only) {
   std::lock_guard<std::mutex> l(mtx);
   int n = 0;
   for (auto &h : handles)
-    n += h.dev >= 0 && (!right_only || (devs[h.dev].right && devs[h.dev].present));
+    n += h.dev >= 0 && (!right_only || (h.info.right && devs[h.dev].present && devs[h.dev].addr == h.info.addr));
   return n;
 }
 
@@ -136,6 +138,8 @@ void UacSim::finish_(bool ok) {
 
 void UacSim::loop() {
   const int total = CASES.size() * 2;
+  if (this->case_ < this->first_case_)
+    this->case_ = this->first_case_;
   if (this->phase_ == 0)
     return;
   const uint32_t now = millis();
@@ -274,7 +278,7 @@ esp_err_t __wrap_uac_host_device_open(const uac_host_device_config_t *c, uac_hos
       return ESP_ERR_NO_MEM;
     }
     for (auto &h : handles) {
-      if (h.dev == i) {
+      if (h.dev == i && h.info.addr == c->addr) {
         // The interface is still held by an earlier open.
         open_errors++;
         return ESP_ERR_INVALID_STATE;
@@ -282,7 +286,7 @@ esp_err_t __wrap_uac_host_device_open(const uac_host_device_config_t *c, uac_hos
     }
     for (auto &h : handles) {
       if (h.dev < 0) {
-        h = {i, false, c->callback, c->callback_arg};
+        h = {i, devs[i], false, c->callback, c->callback_arg};
         *out = reinterpret_cast<uac_host_device_handle_t>(&h);
         return ESP_OK;
       }
@@ -298,8 +302,8 @@ esp_err_t __wrap_uac_host_device_close(uac_host_device_handle_t h) {
   if (p == nullptr)
     return ESP_ERR_INVALID_ARG;
   closes++;
-  if (devs[p->dev].fail_close > 0) {
-    devs[p->dev].fail_close--;
+  if (p->info.fail_close > 0) {
+    p->info.fail_close--;
     close_errors++;
     return ESP_ERR_TIMEOUT;
   }
@@ -311,7 +315,7 @@ esp_err_t __wrap_uac_host_get_device_info(uac_host_device_handle_t h, uac_host_d
   auto *p = find(h);
   if (p == nullptr)
     return ESP_ERR_INVALID_ARG;
-  const Dev &d = devs[p->dev];
+  const Dev &d = p->info;
   *info = {};
   info->type = d.rx ? UAC_STREAM_RX : UAC_STREAM_TX;
   info->iface_num = 1;
