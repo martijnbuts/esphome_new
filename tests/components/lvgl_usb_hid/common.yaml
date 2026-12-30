@@ -1,0 +1,30 @@
+usb_hid:
+  id: lvgl_hid_devices
+
+display:
+  - platform: mipi_spi
+    spi_id: spi_bus
+    model: ILI9341
+    id: usb_hid_display
+    cs_pin: ${cs_pin}
+    dc_pin: ${dc_pin}
+    auto_clear_enabled: false
+    update_interval: never
+
+lvgl:
+  displays: usb_hid_display
+  pages:
+    - id: usb_hid_page
+      widgets:
+        - button:
+            id: usb_hid_button
+            on_click:
+              - logger.log: Clicked
+        - textarea:
+            id: usb_hid_text
+            on_value:
+              - logger.log: Changed
+
+lvgl_usb_hid:
+  usb_hid_id: lvgl_hid_devices
+  hide_after: 5s
