@@ -19,6 +19,7 @@ ESPHOME_LOG_TAG(TAG, "sd_mmc");
 
 using storage::StorageError;
 
+bool bench_go = false;  // NOLINT
 static constexpr uint32_t SECTOR_SIZE = 512;
 static constexpr uint32_t CHECK_INTERVAL_MS = 1000;
 // The driver of ESP-IDF 6.1.1 links the wrong DMA descriptor when it refills its ring of four 4 KiB descriptors
@@ -56,6 +57,9 @@ static esp_err_t do_transaction_four_lines(int slot, sdmmc_command_t *cmd) {
 }
 
 void SdMmc::setup() {
+  // Bench only: started from the test once a log client is connected
+  if (!bench_go)
+    return;
   this->geometry_.block_size = SECTOR_SIZE;
   this->geometry_.read_size = SECTOR_SIZE;
   this->geometry_.program_size = SECTOR_SIZE;
@@ -63,6 +67,8 @@ void SdMmc::setup() {
   if (this->card_detect_pin_ != nullptr)
     this->card_detect_pin_->setup();
 
+  ESP_LOGI(TAG, "bench: buffer");
+  delay(150);
   this->bounce_ = static_cast<uint8_t *>(heap_caps_malloc(BOUNCE_SECTORS * SECTOR_SIZE, MALLOC_CAP_DMA));
   if (this->bounce_ == nullptr) {
     this->mark_failed(LOG_STR("No memory for the transfer buffer"));
@@ -72,11 +78,21 @@ void SdMmc::setup() {
   slot.width = this->bus_width_;
   slot.flags = SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
   // Returns the controller that is already there when the co-processor started first
-  if (sdmmc_host_init() != ESP_OK || sdmmc_host_init_slot(SLOT, &slot) != ESP_OK ||
-      sdmmc_host_set_bus_width(SLOT, this->bus_width_) != ESP_OK) {
+  ESP_LOGI(TAG, "bench: host init");
+  delay(150);
+  esp_err_t e = sdmmc_host_init();
+  ESP_LOGI(TAG, "bench: host init %s, slot init", esp_err_to_name(e));
+  delay(150);
+  if (e == ESP_OK)
+    e = sdmmc_host_init_slot(SLOT, &slot);
+  ESP_LOGI(TAG, "bench: slot init %s, width", esp_err_to_name(e));
+  delay(150);
+  if (e != ESP_OK || sdmmc_host_set_bus_width(SLOT, this->bus_width_) != ESP_OK) {
     this->mark_failed(LOG_STR("Setting up the SDMMC slot failed"));
     return;
   }
+  ESP_LOGI(TAG, "bench: first check");
+  delay(150);
   this->check_card_();
   this->set_interval(CHECK_INTERVAL_ID, CHECK_INTERVAL_MS, [this]() { this->check_card_(); });
 }
@@ -109,6 +125,8 @@ void SdMmc::check_card_() {
       this->drop_card_();
     }
   } else if (detected && this->probe_()) {
+    ESP_LOGI(TAG, "bench: probe ok, card init");
+    delay(150);
     this->init_card_();
   } else {
     this->init_warned_ = false;
