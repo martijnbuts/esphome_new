@@ -1,5 +1,9 @@
 usb_hid:
   id: hid_devices
+  on_gamepad:
+    - logger.log:
+        format: "Gamepad %u: buttons %u, directions %u, stick %d, %d"
+        args: [number, "(unsigned) x.buttons", x.directions, x.x, x.y]
   on_key_press:
     - logger.log:
         format: "Key %u pressed, modifiers %u"

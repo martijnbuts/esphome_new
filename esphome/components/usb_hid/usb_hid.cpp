@@ -4,6 +4,7 @@
     defined(USE_ESP32_VARIANT_ESP32S31) || defined(USE_ESP32_VARIANT_ESP32H4)
 
 #include <algorithm>
+#include <cinttypes>
 
 #include "esphome/core/application.h"
 #include "esphome/core/log.h"
@@ -21,18 +22,22 @@ static constexpr uint32_t FAST_LOOP_MS = 1000;
 static constexpr uint32_t RESTART_DELAY_MS = 500;
 
 static constexpr uint8_t SETUP_ATTEMPTS = 3;
-static constexpr size_t MAX_MEDIA_REPORT_SIZE = 64;
+static constexpr size_t MAX_OTHER_REPORT_SIZE = 64;
 static constexpr uint32_t GONE_CHECK_MS = 10;
 /// Read errors in a row after which a device is given up
 static constexpr uint8_t MAX_READ_ERRORS = 5;
 
-static const LogString *protocol_name(hid_protocol_t protocol) {
-  switch (protocol) {
+static const LogString *interface_name(const HIDInterface &interface) {
+  switch (interface.protocol) {
     case HID_PROTOCOL_KEYBOARD:
       return LOG_STR("Keyboard");
     case HID_PROTOCOL_MOUSE:
       return LOG_STR("Mouse");
     default:
+#ifdef USE_USB_HID_GAMEPADS
+      if (!interface.gamepad_fields.empty())
+        return LOG_STR("Gamepad");
+#endif
       return LOG_STR("Media keys");
   }
 }
@@ -73,7 +78,7 @@ void USBHID::dump_config() {
   ESP_LOGCONFIG(TAG, "USB HID:");
   for (const auto &interface : this->interfaces_) {
     if (interface.in_use.load()) {
-      ESP_LOGCONFIG(TAG, "  %s connected", LOG_STR_ARG(protocol_name(interface.protocol)));
+      ESP_LOGCONFIG(TAG, "  %s connected", LOG_STR_ARG(interface_name(interface)));
     }
   }
 }
@@ -97,14 +102,20 @@ void USBHID::interface_event_cb(hid_host_device_handle_t handle, hid_host_interf
   USBHID *self = interface->parent;
   switch (event) {
     case HID_HOST_INTERFACE_EVENT_INPUT_REPORT: {
-#ifdef USE_USB_HID_MEDIA_KEYS
+#ifdef USE_USB_HID_OTHER_REPORTS
       if (interface->protocol == HID_PROTOCOL_NONE) {
-        std::array<uint8_t, MAX_MEDIA_REPORT_SIZE> media_report;
-        size_t media_length = 0;
-        if (hid_host_device_get_raw_input_report_data(handle, media_report.data(), media_report.size(),
-                                                      &media_length) == ESP_OK) {
+        std::array<uint8_t, MAX_OTHER_REPORT_SIZE> other_report;
+        size_t other_length = 0;
+        if (hid_host_device_get_raw_input_report_data(handle, other_report.data(), other_report.size(),
+                                                      &other_length) == ESP_OK) {
           interface->read_errors.store(0);
-          self->handle_media_(*interface, std::span(media_report).first(media_length));
+          const auto data = std::span<const uint8_t>(other_report).first(other_length);
+#ifdef USE_USB_HID_GAMEPADS
+          self->handle_gamepad_(*interface, data);
+#endif
+#ifdef USE_USB_HID_MEDIA_KEYS
+          self->handle_media_(*interface, data);
+#endif
         }
         break;
       }
@@ -118,7 +129,7 @@ void USBHID::interface_event_cb(hid_host_device_handle_t handle, hid_host_interf
         // The device did not switch to the boot protocol. Another format would read as random keys
         if (!interface->format_warned) {
           ESP_LOGW(TAG, "%s ignored: it does not use the boot protocol (report of %u bytes)",
-                   LOG_STR_ARG(protocol_name(interface->protocol)), static_cast<unsigned>(length));
+                   LOG_STR_ARG(interface_name(*interface)), static_cast<unsigned>(length));
         }
         interface->format_warned = true;
         break;
@@ -164,8 +175,16 @@ void USBHID::disconnected_(HIDInterface &interface) {
     key.usage = 0;
   }
 #endif
+#ifdef USE_USB_HID_GAMEPADS
+  if (interface.gamepad_number != 0) {
+#ifdef USB_HID_ON_GAMEPAD_COUNT
+    this->gamepad_.trigger(interface.gamepad_number, {});
+#endif
+    interface.gamepad_number = 0;
+  }
+#endif
   if (interface.ready) {
-    ESP_LOGI(TAG, "%s disconnected", LOG_STR_ARG(protocol_name(interface.protocol)));
+    ESP_LOGI(TAG, "%s disconnected", LOG_STR_ARG(interface_name(interface)));
   }
   interface.failed.store(false);
   interface.in_use.store(false);
@@ -204,8 +223,8 @@ void USBHID::open_(hid_host_device_handle_t handle) {
     auto protocol = static_cast<hid_protocol_t>(params.proto);
     if (params.sub_class != HID_SUBCLASS_BOOT_INTERFACE ||
         (protocol != HID_PROTOCOL_KEYBOARD && protocol != HID_PROTOCOL_MOUSE)) {
-#ifdef USE_USB_HID_MEDIA_KEYS
-      // It can have media keys, which its report descriptor tells
+#ifdef USE_USB_HID_OTHER_REPORTS
+      // It can be a gamepad or have media keys, which its report descriptor tells
       protocol = HID_PROTOCOL_NONE;
 #else
       ESP_LOGD(TAG, "Interface %u of %04X:%04X is not a boot keyboard or mouse", params.iface_num, info.VID, info.PID);
@@ -215,8 +234,7 @@ void USBHID::open_(hid_host_device_handle_t handle) {
     interface = std::find_if(this->interfaces_.begin(), this->interfaces_.end(),
                              [](const HIDInterface &other) { return !other.in_use.load(); });
     if (interface == this->interfaces_.end()) {
-      ESP_LOGW(TAG, "%04X:%04X ignored: at most %u keyboards and mice", info.VID, info.PID,
-               static_cast<unsigned>(MAX_INTERFACES));
+      ESP_LOGW(TAG, "%04X:%04X ignored: at most %u devices", info.VID, info.PID, static_cast<unsigned>(MAX_INTERFACES));
       return;
     }
     const hid_host_device_config_t config{.callback = &USBHID::interface_event_cb, .callback_arg = interface};
@@ -227,6 +245,12 @@ void USBHID::open_(hid_host_device_handle_t handle) {
     }
     interface->handle = handle;
     interface->protocol = protocol;
+#ifdef USE_USB_HID_GAMEPADS
+    interface->gamepad_fields.clear();
+    interface->gamepad = {};
+    interface->gamepad.vid = info.VID;
+    interface->gamepad.pid = info.PID;
+#endif
     interface->connection++;
     interface->read_errors.store(0);
     interface->ready = false;
@@ -245,11 +269,11 @@ void USBHID::open_(hid_host_device_handle_t handle) {
   }
   if (err == ESP_OK) {
     interface->ready = true;
-    ESP_LOGI(TAG, "%s %04X:%04X connected", LOG_STR_ARG(protocol_name(interface->protocol)), info.VID, info.PID);
+    ESP_LOGI(TAG, "%s %04X:%04X connected", LOG_STR_ARG(interface_name(*interface)), info.VID, info.PID);
     if (interface->protocol == HID_PROTOCOL_KEYBOARD)
       this->write_leds_(*interface);
   } else if (err == ESP_ERR_NOT_SUPPORTED) {
-    ESP_LOGD(TAG, "%04X:%04X has an interface without keys that are known", info.VID, info.PID);
+    ESP_LOGD(TAG, "%04X:%04X has an interface that is not supported", info.VID, info.PID);
     interface->failed.store(true);
   } else if (!interface->gone.load()) {
     ESP_LOGW(TAG, "Setting up %04X:%04X failed: %s. Plug it in again to retry", info.VID, info.PID,
@@ -262,17 +286,28 @@ void USBHID::open_(hid_host_device_handle_t handle) {
 
 // Worker task
 esp_err_t USBHID::start_reading_(HIDInterface &interface) {
-#ifdef USE_USB_HID_MEDIA_KEYS
+#ifdef USE_USB_HID_OTHER_REPORTS
   if (interface.protocol == HID_PROTOCOL_NONE) {
     size_t length = 0;
     const uint8_t *descriptor = hid_host_get_report_descriptor(interface.handle, &length);
     if (descriptor == nullptr)
       return ESP_FAIL;
+    bool known = false;
+#ifdef USE_USB_HID_GAMEPADS
+    if (parse_gamepad_fields({descriptor, length}, interface.gamepad_fields)) {
+      known = true;
+      // Some gamepads send nothing before this; others refuse it, so an error does not matter
+      hid_class_request_set_idle(interface.handle, 0, 0);
+    }
+#endif
+#ifdef USE_USB_HID_MEDIA_KEYS
     interface.media.fields.clear();
     if (!parse_media_fields({descriptor, length}, interface.media.fields)) {
       ESP_LOGD(TAG, "Not all media keys can be read");
     }
-    if (interface.media.fields.empty())
+    known |= !interface.media.fields.empty();
+#endif
+    if (!known)
       return ESP_ERR_NOT_SUPPORTED;
   } else
 #endif
@@ -338,8 +373,7 @@ void USBHID::restart_(HIDInterface &interface, uint32_t connection) {
   if (!interface.in_use.load() || interface.connection != connection)
     return;
   if (interface.read_errors.fetch_add(1) + 1 == MAX_READ_ERRORS) {
-    ESP_LOGW(TAG, "%s: too many read errors. Plug it in again to use it",
-             LOG_STR_ARG(protocol_name(interface.protocol)));
+    ESP_LOGW(TAG, "%s: too many read errors. Plug it in again to use it", LOG_STR_ARG(interface_name(interface)));
     interface.failed.store(true);
     return;
   }
@@ -347,9 +381,9 @@ void USBHID::restart_(HIDInterface &interface, uint32_t connection) {
   if (err == ESP_OK)
     err = hid_host_device_start(interface.handle);
   if (err == ESP_OK) {
-    ESP_LOGW(TAG, "%s: reading again after an error", LOG_STR_ARG(protocol_name(interface.protocol)));
+    ESP_LOGW(TAG, "%s: reading again after an error", LOG_STR_ARG(interface_name(interface)));
   } else {
-    ESP_LOGW(TAG, "%s: restart failed: %s. Plug it in again to use it", LOG_STR_ARG(protocol_name(interface.protocol)),
+    ESP_LOGW(TAG, "%s: restart failed: %s. Plug it in again to use it", LOG_STR_ARG(interface_name(interface)),
              esp_err_to_name(err));
     interface.failed.store(true);
   }
@@ -429,6 +463,33 @@ void USBHID::toggle_lock_(uint8_t lock) {
     }
   }
 }
+
+#ifdef USE_USB_HID_GAMEPADS
+void USBHID::handle_gamepad_(HIDInterface &interface, std::span<const uint8_t> report) {
+  if (interface.gamepad_fields.empty())
+    return;
+  if (interface.gamepad_number == 0) {
+    uint8_t number = 1;
+    while (std::any_of(this->interfaces_.begin(), this->interfaces_.end(),
+                       [number](const HIDInterface &other) { return other.gamepad_number == number; }))
+      number++;
+    interface.gamepad_number = number;
+  }
+  GamepadState state = interface.gamepad;
+  state.connected = true;
+  read_gamepad_report(interface.gamepad_fields, report, state);
+  // Many gamepads repeat their report all the time
+  if (state == interface.gamepad)
+    return;
+  interface.gamepad = state;
+  this->keep_loop_fast_();
+  ESP_LOGV(TAG, "Gamepad %u: buttons 0x%08" PRIX32 ", directions 0x%X, sticks %d %d %d %d", interface.gamepad_number,
+           state.buttons, state.directions, state.x, state.y, state.right_x, state.right_y);
+#ifdef USB_HID_ON_GAMEPAD_COUNT
+  this->gamepad_.trigger(interface.gamepad_number, state);
+#endif
+}
+#endif
 
 #ifdef USE_USB_HID_MEDIA_KEYS
 void USBHID::handle_media_(HIDInterface &interface, std::span<const uint8_t> report) {

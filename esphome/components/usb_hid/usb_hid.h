@@ -21,6 +21,7 @@
 #include "esphome/core/static_task.h"
 
 #include "boot_protocol.h"
+#include "gamepad.h"
 #include "media_keys.h"
 #include "usb/hid_host.h"
 
@@ -44,7 +45,7 @@ struct HIDInterface {
   std::atomic<bool> busy{false};
   /// The worker could not set the device up
   std::atomic<bool> failed{false};
-  /// HID_PROTOCOL_NONE for an interface with media keys
+  /// HID_PROTOCOL_NONE for an interface with media keys or a gamepad
   hid_protocol_t protocol{HID_PROTOCOL_NONE};
   /// The device was set up and logged
   bool ready{false};
@@ -56,6 +57,13 @@ struct HIDInterface {
   Report report{};  ///< The last one
 #ifdef USE_USB_HID_MEDIA_KEYS
   MediaKeys media;
+#endif
+#ifdef USE_USB_HID_GAMEPADS
+  /// Empty when it is not a gamepad
+  GamepadFields gamepad_fields;
+  GamepadState gamepad;
+  /// From 1, given with the first report. 0 for none
+  uint8_t gamepad_number{0};
 #endif
 };
 
@@ -93,6 +101,9 @@ class USBHID final : public Component, public key_provider::KeyProvider {
 #endif
 #ifdef USB_HID_ON_MEDIA_KEY_RELEASE_COUNT
   void add_on_media_key_release_automation(Automation<uint16_t> *automation) { this->media_release_.add(automation); }
+#endif
+#ifdef USB_HID_ON_GAMEPAD_COUNT
+  void add_on_gamepad_automation(Automation<uint8_t, GamepadState> *automation) { this->gamepad_.add(automation); }
 #endif
 #ifdef USB_HID_ON_MOUSE_MOVE_COUNT
   void add_on_mouse_move_automation(Automation<int, int> *automation) { this->mouse_move_.add(automation); }
@@ -137,6 +148,9 @@ class USBHID final : public Component, public key_provider::KeyProvider {
   void handle_media_(HIDInterface &interface, std::span<const uint8_t> report);
   void media_key_changed_(uint16_t usage, bool pressed);
 #endif
+#ifdef USE_USB_HID_GAMEPADS
+  void handle_gamepad_(HIDInterface &interface, std::span<const uint8_t> report);
+#endif
   void toggle_lock_(uint8_t lock);
   void handle_mouse_(const Report &last, const Report &report);
   void key_changed_(uint8_t key, uint8_t modifiers, bool pressed);
@@ -173,6 +187,9 @@ class USBHID final : public Component, public key_provider::KeyProvider {
 #endif
 #ifdef USB_HID_ON_MEDIA_KEY_RELEASE_COUNT
   AutomationList<USB_HID_ON_MEDIA_KEY_RELEASE_COUNT, uint16_t> media_release_;
+#endif
+#ifdef USB_HID_ON_GAMEPAD_COUNT
+  AutomationList<USB_HID_ON_GAMEPAD_COUNT, uint8_t, GamepadState> gamepad_;
 #endif
 #ifdef USB_HID_ON_MOUSE_MOVE_COUNT
   AutomationList<USB_HID_ON_MOUSE_MOVE_COUNT, int, int> mouse_move_;
