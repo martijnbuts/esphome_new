@@ -69,7 +69,7 @@ struct GamepadReportLength {
 
 class GamepadParser {
  public:
-  explicit GamepadParser(GamepadFields &fields) : fields_(fields) {}
+  GamepadParser(GamepadFields &fields, size_t index) : fields_(fields), index_(index) {}
 
   bool parse(std::span<const uint8_t> descriptor) {
     size_t pos = 0;
@@ -173,12 +173,11 @@ class GamepadParser {
       return false;
     if (!this->in_gamepad_ || (flags & INPUT_CONSTANT) != 0 || (flags & INPUT_VARIABLE) == 0)
       return true;
-    // A receiver for two gamepads in one interface sends the second one with another report ID
-    if (this->fields_.empty()) {
-      this->report_id_ = globals.report_id;
-    } else if (this->report_id_ != globals.report_id) {
+    // The second gamepad of a device has another report ID
+    if (std::find(this->report_ids_.begin(), this->report_ids_.end(), globals.report_id) == this->report_ids_.end())
+      this->report_ids_.push_back(globals.report_id);
+    if (this->report_ids_.size() <= this->index_ || this->report_ids_[this->index_] != globals.report_id)
       return true;
-    }
     for (uint32_t i = 0; i != globals.report_count; i++)
       this->add_(start + i * globals.report_size, this->usage_(i));
     return true;
@@ -272,16 +271,17 @@ class GamepadParser {
   GamepadGlobals pushed_;
   GamepadLocals locals_;
   StaticVector<GamepadReportLength, MAX_REPORT_IDS> lengths_;
+  StaticVector<uint8_t, MAX_REPORT_IDS> report_ids_;
   uint32_t depth_{0};
-  uint8_t report_id_{0};
+  size_t index_;
   bool in_gamepad_{false};
 };
 
 }  // namespace
 
-bool parse_gamepad_fields(std::span<const uint8_t> descriptor, GamepadFields &fields) {
+bool parse_gamepad_fields(std::span<const uint8_t> descriptor, GamepadFields &fields, size_t index) {
   fields.clear();
-  return GamepadParser(fields).parse(descriptor);
+  return GamepadParser(fields, index).parse(descriptor);
 }
 
 /// Whether the report is long enough for the value
@@ -315,12 +315,12 @@ static uint8_t hat_directions(int32_t value, int32_t min, int32_t max) {
   return index < 8 ? EIGHT[index] : 0;
 }
 
-void read_gamepad_report(const GamepadFields &fields, std::span<const uint8_t> report, GamepadState &state) {
+bool read_gamepad_report(const GamepadFields &fields, std::span<const uint8_t> report, GamepadState &result) {
   if (fields.empty())
-    return;
+    return false;
   if (const uint8_t report_id = fields[0].report_id; report_id != 0) {
     if (report.empty() || report[0] != report_id)
-      return;
+      return false;
     report = report.subspan(1);
   }
   bool has_z = false;
@@ -329,20 +329,21 @@ void read_gamepad_report(const GamepadFields &fields, std::span<const uint8_t> r
     has_z |= field.input == GamepadInput::GAMEPAD_INPUT_Z;
     has_rz |= field.input == GamepadInput::GAMEPAD_INPUT_RZ;
   }
+  GamepadState state = result;
   uint8_t directions = 0;
   for (const auto &field : fields) {
     uint32_t raw;
     if (field.input == GamepadInput::GAMEPAD_INPUT_BUTTONS) {
       for (uint8_t i = 0; i != field.count; i++) {
         if (!read_bits(report, field.bit_offset + i, 1, raw))
-          return;
+          return false;
         const uint32_t bit = 1UL << (field.first + i);
         state.buttons = raw != 0 ? state.buttons | bit : state.buttons & ~bit;
       }
       continue;
     }
     if (!read_bits(report, field.bit_offset, field.bit_size, raw))
-      return;
+      return false;
     auto value = static_cast<int32_t>(raw);
     if (field.min < 0 && field.bit_size < 32 && (raw >> (field.bit_size - 1)) != 0)
       value -= static_cast<int32_t>(1UL << field.bit_size);
@@ -382,6 +383,8 @@ void read_gamepad_report(const GamepadFields &fields, std::span<const uint8_t> r
     }
   }
   state.directions = directions;
+  result = state;
+  return true;
 }
 
 }  // namespace esphome::usb_hid

@@ -32,6 +32,16 @@ static constexpr size_t MAX_INTERFACES = 8;
 
 class USBHID;
 
+#ifdef USE_USB_HID_GAMEPADS
+struct Gamepad {
+  /// Empty when there is none
+  GamepadFields fields;
+  GamepadState state;
+  /// From 1, given with the first report. 0 for none
+  uint8_t number{0};
+};
+#endif
+
 /// An interface of a keyboard or mouse in use. The worker task takes a free one, the main loop frees it.
 struct HIDInterface {
   USBHID *parent{nullptr};
@@ -59,11 +69,7 @@ struct HIDInterface {
   MediaKeys media;
 #endif
 #ifdef USE_USB_HID_GAMEPADS
-  /// Empty when it is not a gamepad
-  GamepadFields gamepad_fields;
-  GamepadState gamepad;
-  /// From 1, given with the first report. 0 for none
-  uint8_t gamepad_number{0};
+  std::array<Gamepad, MAX_GAMEPADS_PER_INTERFACE> gamepads{};
 #endif
 };
 
@@ -149,7 +155,8 @@ class USBHID final : public Component, public key_provider::KeyProvider {
   void media_key_changed_(uint16_t usage, bool pressed);
 #endif
 #ifdef USE_USB_HID_GAMEPADS
-  void handle_gamepad_(HIDInterface &interface, std::span<const uint8_t> report);
+  void handle_gamepad_(Gamepad &gamepad, std::span<const uint8_t> report);
+  uint8_t next_gamepad_number_() const;
 #endif
   void toggle_lock_(uint8_t lock);
   void handle_mouse_(const Report &last, const Report &report);

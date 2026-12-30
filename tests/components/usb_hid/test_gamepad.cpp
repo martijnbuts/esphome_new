@@ -84,6 +84,27 @@ TEST(Gamepad, ReportId) {
   EXPECT_EQ(state, before);
 }
 
+// Two gamepads on one plug, with report IDs 1 and 2
+TEST(Gamepad, TwoOfThem) {
+  Bytes both;
+  for (const uint8_t report_id : {1, 2}) {
+    Bytes one = TWIN_SHOCK;
+    one.insert(one.begin() + 6, {0x85, report_id});
+    both.insert(both.end(), one.begin(), one.end());
+  }
+  GamepadFields first, second, third;
+  ASSERT_TRUE(parse_gamepad_fields(both, first, 0));
+  ASSERT_TRUE(parse_gamepad_fields(both, second, 1));
+  EXPECT_FALSE(parse_gamepad_fields(both, third, 2));
+  const Bytes report{0x02, 0x00, 0x7F, 0x00, 0x7F, 0x7F, 0x4F, 0x00, 0x00};
+  GamepadState state;
+  EXPECT_FALSE(read_gamepad_report(first, report, state));
+  EXPECT_EQ(state, GamepadState{});
+  EXPECT_TRUE(read_gamepad_report(second, report, state));
+  EXPECT_EQ(state.x, -127);
+  EXPECT_EQ(state.buttons, 1U << 2);
+}
+
 TEST(Gamepad, NotAGamepad) {
   GamepadFields fields;
   EXPECT_FALSE(parse_gamepad_fields(MOUSE, fields));

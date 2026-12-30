@@ -35,7 +35,7 @@ static const LogString *interface_name(const HIDInterface &interface) {
       return LOG_STR("Mouse");
     default:
 #ifdef USE_USB_HID_GAMEPADS
-      if (!interface.gamepad_fields.empty())
+      if (!interface.gamepads[0].fields.empty())
         return LOG_STR("Gamepad");
 #endif
       return LOG_STR("Media keys");
@@ -111,7 +111,8 @@ void USBHID::interface_event_cb(hid_host_device_handle_t handle, hid_host_interf
           interface->read_errors.store(0);
           const auto data = std::span<const uint8_t>(other_report).first(other_length);
 #ifdef USE_USB_HID_GAMEPADS
-          self->handle_gamepad_(*interface, data);
+          for (auto &gamepad : interface->gamepads)
+            self->handle_gamepad_(gamepad, data);
 #endif
 #ifdef USE_USB_HID_MEDIA_KEYS
           self->handle_media_(*interface, data);
@@ -176,11 +177,13 @@ void USBHID::disconnected_(HIDInterface &interface) {
   }
 #endif
 #ifdef USE_USB_HID_GAMEPADS
-  if (interface.gamepad_number != 0) {
+  for (auto &gamepad : interface.gamepads) {
+    if (gamepad.number == 0)
+      continue;
 #ifdef USB_HID_ON_GAMEPAD_COUNT
-    this->gamepad_.trigger(interface.gamepad_number, GamepadState{});
+    this->gamepad_.trigger(gamepad.number, GamepadState{});
 #endif
-    interface.gamepad_number = 0;
+    gamepad.number = 0;
   }
 #endif
   if (interface.ready) {
@@ -246,10 +249,12 @@ void USBHID::open_(hid_host_device_handle_t handle) {
     interface->handle = handle;
     interface->protocol = protocol;
 #ifdef USE_USB_HID_GAMEPADS
-    interface->gamepad_fields.clear();
-    interface->gamepad = {};
-    interface->gamepad.vid = info.VID;
-    interface->gamepad.pid = info.PID;
+    for (auto &gamepad : interface->gamepads) {
+      gamepad.fields.clear();
+      gamepad.state = {};
+      gamepad.state.vid = info.VID;
+      gamepad.state.pid = info.PID;
+    }
 #endif
     interface->connection++;
     interface->read_errors.store(0);
@@ -294,11 +299,11 @@ esp_err_t USBHID::start_reading_(HIDInterface &interface) {
       return ESP_FAIL;
     bool known = false;
 #ifdef USE_USB_HID_GAMEPADS
-    if (parse_gamepad_fields({descriptor, length}, interface.gamepad_fields)) {
-      known = true;
-      // Some gamepads send nothing before this; others refuse it, so an error does not matter
+    for (size_t i = 0; i != interface.gamepads.size(); i++)
+      known |= parse_gamepad_fields({descriptor, length}, interface.gamepads[i].fields, i);
+    // Some gamepads send nothing before this; others refuse it, so an error does not matter
+    if (known)
       hid_class_request_set_idle(interface.handle, 0, 0);
-    }
 #endif
 #ifdef USE_USB_HID_MEDIA_KEYS
     interface.media.fields.clear();
@@ -465,28 +470,30 @@ void USBHID::toggle_lock_(uint8_t lock) {
 }
 
 #ifdef USE_USB_HID_GAMEPADS
-void USBHID::handle_gamepad_(HIDInterface &interface, std::span<const uint8_t> report) {
-  if (interface.gamepad_fields.empty())
-    return;
-  if (interface.gamepad_number == 0) {
-    uint8_t number = 1;
-    while (std::any_of(this->interfaces_.begin(), this->interfaces_.end(),
-                       [number](const HIDInterface &other) { return other.gamepad_number == number; }))
-      number++;
-    interface.gamepad_number = number;
-  }
-  GamepadState state = interface.gamepad;
+uint8_t USBHID::next_gamepad_number_() const {
+  uint8_t number = 1;
+  while (std::any_of(this->interfaces_.begin(), this->interfaces_.end(), [number](const HIDInterface &interface) {
+    return std::any_of(interface.gamepads.begin(), interface.gamepads.end(),
+                       [number](const Gamepad &gamepad) { return gamepad.number == number; });
+  }))
+    number++;
+  return number;
+}
+
+void USBHID::handle_gamepad_(Gamepad &gamepad, std::span<const uint8_t> report) {
+  GamepadState state = gamepad.state;
   state.connected = true;
-  read_gamepad_report(interface.gamepad_fields, report, state);
   // Many gamepads repeat their report all the time
-  if (state == interface.gamepad)
+  if (!read_gamepad_report(gamepad.fields, report, state) || state == gamepad.state)
     return;
-  interface.gamepad = state;
+  if (gamepad.number == 0)
+    gamepad.number = this->next_gamepad_number_();
+  gamepad.state = state;
   this->keep_loop_fast_();
-  ESP_LOGV(TAG, "Gamepad %u: buttons 0x%08" PRIX32 ", directions 0x%X, sticks %d %d %d %d", interface.gamepad_number,
+  ESP_LOGV(TAG, "Gamepad %u: buttons 0x%08" PRIX32 ", directions 0x%X, sticks %d %d %d %d", gamepad.number,
            state.buttons, state.directions, state.x, state.y, state.right_x, state.right_y);
 #ifdef USB_HID_ON_GAMEPAD_COUNT
-  this->gamepad_.trigger(interface.gamepad_number, state);
+  this->gamepad_.trigger(gamepad.number, state);
 #endif
 }
 #endif

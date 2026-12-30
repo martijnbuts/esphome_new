@@ -10,6 +10,8 @@ namespace esphome::usb_hid {
 
 static constexpr size_t MAX_GAMEPAD_FIELDS = 24;
 static constexpr uint8_t MAX_GAMEPAD_BUTTONS = 32;
+/// Some devices have two gamepads on one plug, each with a report ID of its own
+static constexpr size_t MAX_GAMEPADS_PER_INTERFACE = 2;
 
 enum GamepadDirection : uint8_t {
   GAMEPAD_UP = 1 << 0,
@@ -61,11 +63,13 @@ using GamepadFields = StaticVector<GamepadField, MAX_GAMEPAD_FIELDS>;
 
 /** Find the inputs of a joystick or gamepad in a report descriptor.
  *
- * @return false when it describes neither of them, or is damaged.
+ * @param index 1 for the second gamepad of a device with two of them
+ * @return false when there is no such gamepad, or the descriptor is damaged.
  */
-bool parse_gamepad_fields(std::span<const uint8_t> descriptor, GamepadFields &fields);
+bool parse_gamepad_fields(std::span<const uint8_t> descriptor, GamepadFields &fields, size_t index = 0);
 
-/// Read a report. A report with another report ID does not change the state.
-void read_gamepad_report(const GamepadFields &fields, std::span<const uint8_t> report, GamepadState &state);
+/// Read a report. Returns false, without a change of the state, for a report with another report ID or one that is too
+/// short.
+bool read_gamepad_report(const GamepadFields &fields, std::span<const uint8_t> report, GamepadState &state);
 
 }  // namespace esphome::usb_hid
