@@ -27,7 +27,9 @@ static constexpr uint32_t POWER_OFF_MS = 200;
 static constexpr uint32_t POWER_UP_MS = 5;
 // The driver of ESP-IDF 6.1.1 links the wrong DMA descriptor when it refills its ring of four 4 KiB descriptors
 // (espressif/esp-idf#19585), so a transfer never needs more than the ring. It also gives the other slot its turn.
-static constexpr uint32_t MAX_TRANSFER_SECTORS = 32;
+uint32_t bench_chunk = 32;    // NOLINT
+uint32_t bench_pause_us = 0;  // NOLINT
+bool bench_check = true;     // NOLINT
 static constexpr uint32_t BOUNCE_SECTORS = 16;
 static constexpr uint32_t COMMAND_TIMEOUT_MS = 1000;
 static constexpr uint8_t MAX_ATTEMPTS = 3;
@@ -231,12 +233,12 @@ StorageError SdMmc::fail_(StorageError error) {
 // f(sector, offset in sectors, count) moves one part.
 template<typename F> StorageError SdMmc::transfer_(uint32_t sector, uint32_t count, const char *what, F f) {
   for (uint32_t done = 0; done != count;) {
-    const uint32_t part = std::min(count - done, MAX_TRANSFER_SECTORS);
+    const uint32_t part = std::min(count - done, bench_chunk);
     esp_err_t err = ESP_OK;
     for (uint8_t attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       // A data command without a card can leave the controller, and with it the other slot, stuck
       // (espressif/esp-idf#19553); a command without data cannot
-      if (!this->card_present_())
+      if (bench_check && !this->card_present_())
         return this->fail_(StorageError::STORAGE_ERROR_TIMEOUT);
       err = f(sector + done, done, part);
       if (err == ESP_OK)
@@ -247,6 +249,8 @@ template<typename F> StorageError SdMmc::transfer_(uint32_t sector, uint32_t cou
     if (err != ESP_OK)
       return this->fail_(err == ESP_ERR_TIMEOUT ? StorageError::STORAGE_ERROR_TIMEOUT : StorageError::STORAGE_ERROR_IO);
     done += part;
+    if (bench_pause_us != 0)
+      vTaskDelay(pdMS_TO_TICKS(bench_pause_us / 1000));
   }
   this->set_warning_(false);
   return StorageError::STORAGE_ERROR_NONE;

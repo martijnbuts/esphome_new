@@ -11,6 +11,10 @@
 
 namespace esphome::sd_mmc {
 
+extern uint32_t bench_chunk;     // NOLINT
+extern uint32_t bench_pause_us;  // NOLINT
+extern bool bench_check;         // NOLINT
+
 /** An SD card on the SDMMC controller, with one or four data lines.
  *
  * The controller has two slots and runs one transfer at a time. The other slot can hold a Wi-Fi co-processor
