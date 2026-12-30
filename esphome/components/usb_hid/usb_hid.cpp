@@ -178,7 +178,7 @@ void USBHID::disconnected_(HIDInterface &interface) {
 #ifdef USE_USB_HID_GAMEPADS
   if (interface.gamepad_number != 0) {
 #ifdef USB_HID_ON_GAMEPAD_COUNT
-    this->gamepad_.trigger(interface.gamepad_number, {});
+    this->gamepad_.trigger(interface.gamepad_number, GamepadState{});
 #endif
     interface.gamepad_number = 0;
   }
