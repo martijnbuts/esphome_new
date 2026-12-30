@@ -1,4 +1,6 @@
 from esphome import pins
+from pathlib import Path
+
 import esphome.codegen as cg
 from esphome.components import esp32, storage
 import esphome.config_validation as cv
@@ -33,6 +35,9 @@ CONFIG_SCHEMA = cv.All(
 async def to_code(config: ConfigType) -> None:
     esp32.include_builtin_idf_component("esp_driver_sdmmc")
     esp32.include_builtin_idf_component("sdmmc")
+    # Bench only: the driver of the release/v6.1 branch, which resets the controller after a failed transfer
+    for name in ("esp_driver_sdmmc", "sdmmc", "esp_hal_sd"):
+        esp32.add_idf_component(name=name, path=str(Path(__file__).parent / "idf" / name))
     var = await cg.new_component(
         config, config[CONF_BUS_WIDTH], int(config[CONF_FREQUENCY] // 1000)
     )
