@@ -124,6 +124,7 @@ void SdMmc::check_card_() {
     if (!detected || !this->card_present_()) {
       ESP_LOGI(TAG, "Card removed");
       this->drop_card_();
+      this->power_off_();
     }
   } else if (detected && this->probe_()) {
     this->init_card_();
@@ -173,6 +174,7 @@ void SdMmc::init_card_() {
     if (!this->init_warned_)
       ESP_LOGW(TAG, "Card set up failed: %s", esp_err_to_name(err));
     this->init_warned_ = true;
+    this->power_off_();
     return;
   }
   this->init_warned_ = false;
