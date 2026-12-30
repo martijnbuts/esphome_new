@@ -123,7 +123,7 @@ class USBHID final : public Component, public key_provider::KeyProvider {
   bool queue_request_(HIDRequestType type, HIDInterface &interface);
   void disconnected_(HIDInterface &interface);
 
-  void handle_report_(HIDInterface &interface, const Report &report);
+  void handle_report_(HIDInterface &interface, Report report);
 #ifdef USE_USB_HID_MEDIA_KEYS
   void handle_media_(HIDInterface &interface, std::span<const uint8_t> report);
   void media_key_changed_(uint16_t usage, bool pressed);
