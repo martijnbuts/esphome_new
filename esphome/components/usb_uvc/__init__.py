@@ -129,7 +129,17 @@ async def get_controls_hub(config: ConfigType) -> cg.MockObj:
 
 async def to_code(config: ConfigType) -> None:
     cg.add_define("USE_CAMERA")
-    esp32.add_idf_component(name="espressif/usb_host_uvc", ref=USB_HOST_UVC_VERSION)
+    # Test branch: the merged driver of espressif/esp-usb#712, which is not in a release yet
+    for name, path in (
+        ("espressif/usb", "host/usb"),
+        ("espressif/usb_host_uvc", "host/class/uvc/usb_host_uvc"),
+    ):
+        esp32.add_idf_component(
+            name=name,
+            repo="https://github.com/espressif/esp-usb.git",
+            ref="cfce32671041e531507ccc15a16fb855eb9b27e1",
+            path=path,
+        )
     # Some webcams leave the end-of-header bit clear, and the driver would drop all of their packets
     esp32.set_idf_sdkconfig_default("CONFIG_UVC_CHECK_PAYLOAD_HEADER_EOH", False)
     # The worker task's stack is in PSRAM
