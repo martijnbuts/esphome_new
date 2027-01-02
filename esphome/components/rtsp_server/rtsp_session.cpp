@@ -19,6 +19,8 @@ namespace esphome::rtsp_server {
 ESPHOME_LOG_TAG(TAG, "rtsp_server");
 
 static constexpr uint8_t RTP_PAYLOAD_TYPE_JPEG = 26;
+// How many bytes after the EOI marker are looked through for it.
+static constexpr size_t MAX_JPEG_TRAILING_BYTES = 32;
 static constexpr uint32_t RTP_CLOCK_RATE = 90000;
 static constexpr uint32_t SESSION_TIMEOUT_MS = 60000;
 static constexpr char REQUEST_END[] = "\r\n\r\n";
@@ -259,8 +261,15 @@ bool parse_jpeg_info(const uint8_t *data, size_t len, JpegInfo &out) {
         out.qtable1 = out.qtable0;
       out.scan_data = data + seg_end;
       out.scan_len = len - seg_end;
-      if (out.scan_len >= 2 && out.scan_data[out.scan_len - 2] == 0xFF && out.scan_data[out.scan_len - 1] == 0xD9)
-        out.scan_len -= 2;  // the RFC 2435 payload is the entropy-coded data only
+      // The RFC 2435 payload is the entropy-coded data only. Some USB webcams pad the frame after the EOI marker,
+      // which cannot appear inside the data.
+      for (size_t n = 2; n <= out.scan_len && n <= MAX_JPEG_TRAILING_BYTES + 2; n++) {
+        const uint8_t *eoi = out.scan_data + out.scan_len - n;
+        if (eoi[0] == 0xFF && eoi[1] == 0xD9) {
+          out.scan_len -= n;
+          break;
+        }
+      }
       return true;
     }
 

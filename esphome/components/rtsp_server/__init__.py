@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 import esphome.codegen as cg
 from esphome.components import microphone, network, socket
 from esphome.components.const import (
@@ -9,6 +11,7 @@ from esphome.components.esp32_camera import (
     DOMAIN as ESP32_CAMERA_DOMAIN,
     frame_size_dimensions,
 )
+from esphome.components.usb_uvc import DOMAIN as USB_UVC_DOMAIN, RESOLUTION_AUTO
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ID,
@@ -85,12 +88,15 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-def _final_validate(config: ConfigType) -> None:
-    camera = fv.full_config.get().get(ESP32_CAMERA_DOMAIN)
-    if camera is None:
+def _validate_frame_size(domain: str, width: int, height: int) -> None:
+    if max(width, height) > RTP_JPEG_MAX_DIMENSION:
         raise cv.Invalid(
-            f"{DOMAIN} requires a camera, add an '{ESP32_CAMERA_DOMAIN}:' block"
+            f"{DOMAIN} supports frames up to {RTP_JPEG_MAX_DIMENSION} pixels per side, "
+            f"lower '{CONF_RESOLUTION}' in '{domain}:' (got {width}x{height})"
         )
+
+
+def _validate_esp32_camera(camera: ConfigType) -> None:
     pixel_format = camera[CONF_PIXEL_FORMAT]
     # A GRAYSCALE frame converts to a one-component JPEG, which RTP/JPEG cannot carry.
     if pixel_format == "GRAYSCALE":
@@ -104,12 +110,31 @@ def _final_validate(config: ConfigType) -> None:
             f"{DOMAIN} streams JPEG frames, set '{CONF_JPEG_QUALITY}' in "
             f"'{ESP32_CAMERA_DOMAIN}:' to convert '{CONF_PIXEL_FORMAT}: {pixel_format}'"
         )
-    width, height = frame_size_dimensions(camera[CONF_RESOLUTION])
-    if max(width, height) > RTP_JPEG_MAX_DIMENSION:
-        raise cv.Invalid(
-            f"{DOMAIN} supports frames up to {RTP_JPEG_MAX_DIMENSION} pixels per side, "
-            f"lower '{CONF_RESOLUTION}' in '{ESP32_CAMERA_DOMAIN}:' (got {width}x{height})"
-        )
+    _validate_frame_size(
+        ESP32_CAMERA_DOMAIN, *frame_size_dimensions(camera[CONF_RESOLUTION])
+    )
+
+
+def _validate_usb_uvc(camera: ConfigType) -> None:
+    # The size the webcam picks for 'auto' is known only at run time; the server checks each frame.
+    if (resolution := camera[CONF_RESOLUTION]) != RESOLUTION_AUTO:
+        _validate_frame_size(USB_UVC_DOMAIN, *resolution)
+
+
+_CAMERA_VALIDATORS: dict[str, Callable[[ConfigType], None]] = {
+    ESP32_CAMERA_DOMAIN: _validate_esp32_camera,
+    USB_UVC_DOMAIN: _validate_usb_uvc,
+}
+
+
+def _final_validate(config: ConfigType) -> None:
+    full_config = fv.full_config.get()
+    cameras = [domain for domain in _CAMERA_VALIDATORS if domain in full_config]
+    if not cameras:
+        options = " or ".join(f"'{domain}:'" for domain in _CAMERA_VALIDATORS)
+        raise cv.Invalid(f"{DOMAIN} requires a camera, add an {options} block")
+    for domain in cameras:
+        _CAMERA_VALIDATORS[domain](full_config[domain])
     if (mic := config.get(CONF_MICROPHONE)) is not None:
         g711 = config.get(CONF_AUDIO_CODEC, "L16") != "L16"
         microphone.final_validate_microphone_source_schema(

@@ -1056,6 +1056,25 @@ TEST(RTSPParseJpeg, AcceptsBaselineColor) {
   EXPECT_EQ(info422.type, 0);
 }
 
+TEST(RTSPParseJpeg, DropsPaddingAfterTheEndMarker) {
+  auto jpeg = make_jpeg(3, 0x21, false);
+  for (size_t padding : {1, 5, 32}) {
+    auto padded = jpeg;
+    padded.insert(padded.end(), padding, 0);
+    JpegInfo info;
+    ASSERT_TRUE(parse_jpeg_info(padded.data(), padded.size(), info));
+    EXPECT_EQ(info.scan_len, 1u) << padding;
+  }
+}
+
+TEST(RTSPParseJpeg, KeepsScanDataWithoutEndMarker) {
+  auto jpeg = make_jpeg(3, 0x21, false);
+  jpeg.resize(jpeg.size() - 2);
+  JpegInfo info;
+  ASSERT_TRUE(parse_jpeg_info(jpeg.data(), jpeg.size(), info));
+  EXPECT_EQ(info.scan_len, 1u);
+}
+
 TEST(RTSPParseJpeg, RejectsUnsupportedFrames) {
   JpegInfo info;
   auto gray = make_jpeg(1, 0x11, false);

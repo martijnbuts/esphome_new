@@ -1,0 +1,8 @@
+psram:
+  mode: octal
+
+usb_uvc:
+  name: USB Camera
+
+packages:
+  rtsp_server: !include common.yaml
